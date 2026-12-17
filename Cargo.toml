@@ -1,0 +1,55 @@
+[package]
+name = "glassdock"
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.100"
+description = "GlassDock - a lightweight, macOS-inspired floating application dock for Windows 10, built with Rust and GPUI."
+license = "MIT"
+publish = false
+
+[features]
+default = ["windows-manifest"]
+# Embeds GPUI's Windows application manifest (DPI awareness, common controls v6).
+# Requires a resource compiler (rc.exe from the Windows SDK, via MSVC build tools).
+# Disable with `--no-default-features` for resource-compiler-less cross-checks.
+windows-manifest = ["gpui/windows-manifest"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std", "tracing-log"] }
+futures = { version = "0.3", default-features = false, features = ["std"] }
+
+# GUI + Win32 integration only exist on Windows. On other hosts only the
+# platform-independent core (config, paths, launch validation, event bus) builds,
+# which keeps `cargo test` fast and lets CI on any OS exercise the core logic.
+[target.'cfg(windows)'.dependencies]
+gpui = { version = "=0.3.0", default-features = false }
+gpui_platform = { version = "=0.3.0", default-features = false }
+raw-window-handle = "0.6"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = true
+
+[profile.dev]
+debug = "line-tables-only"

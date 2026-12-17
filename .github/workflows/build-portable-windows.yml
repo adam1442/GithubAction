@@ -1,0 +1,58 @@
+name: Build portable Windows x64
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: portable-windows-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-portable:
+    name: Build portable package (Windows 10/11 x64)
+    runs-on: windows-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable and Windows MSVC target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Rust build dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: . -> target
+
+      # Deliberately build-only: this workflow does not run tests, formatting, or clippy.
+      - name: Build optimized Windows x64 executable
+        run: cargo build --locked --release --target x86_64-pc-windows-msvc
+
+      - name: Package portable ZIP and SHA-256
+        shell: pwsh
+        run: ./scripts/package-portable-windows.ps1
+
+      - name: Upload portable package
+        id: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: GlassDock-portable-windows-x64
+          path: |
+            dist/GlassDock-*-portable-x64.zip
+            dist/GlassDock-*-portable-x64.zip.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Add download link to workflow summary
+        shell: pwsh
+        env:
+          ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
+        run: |
+          "## Portable Windows x64 build" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          "[Download the portable ZIP artifact]($env:ARTIFACT_URL)" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          "" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          "This workflow only builds and packages the release executable; it does not run tests, formatting, or clippy." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
