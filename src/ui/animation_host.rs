@@ -23,7 +23,7 @@
 
 use std::time::Instant;
 
-use gpui::{App, Window};
+use gpui::{App, EntityId, Window};
 
 use crate::animation::{AnimationConfig, AnimationDriver, AnimationPlan, ChannelId, Timeline};
 use crate::appearance::{AnimationQuality, GlassConfig};
@@ -213,7 +213,12 @@ impl AnimationHost {
     /// Registers the next-frame callback. GPUI drains it once after the current frame, then
     /// calls `note_frame` + `cx.notify()` so the view renders again. Nothing is scheduled when
     /// [`AnimationHost::end_frame`] returned `false`.
-    pub fn request_next_frame(&mut self, window: &mut Window, cx: &mut App) {
+    pub fn request_next_frame(
+        &mut self,
+        window: &mut Window,
+        cx: &mut App,
+        entity_id: EntityId,
+    ) {
         if self.in_flight {
             return;
         }
@@ -223,7 +228,7 @@ impl AnimationHost {
             // One `cx.notify()` per callback: GPUI does not dirty the window for a next-frame
             // callback, so this is what makes the view render again.
             SIGNAL_FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            cx.notify();
+            cx.notify(entity_id);
         });
     }
 

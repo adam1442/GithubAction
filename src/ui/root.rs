@@ -407,7 +407,10 @@ impl Render for DockView {
         }
         if more_frames {
             self.model.update(cx, |model, cx| {
-                model.animations_mut().request_next_frame(window, cx)
+                let entity_id = cx.entity_id();
+                model
+                    .animations_mut()
+                    .request_next_frame(window, cx, entity_id)
             });
         }
 
