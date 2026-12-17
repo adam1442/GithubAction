@@ -56,7 +56,7 @@ pub fn glass_panel(
         .relative()
         .overflow_hidden()
         .rounded(radius)
-        .border_width(px(glass.border_thickness))
+        .border(px(glass.border_thickness))
         .border_color(rgba(border))
         .bg(linear_gradient(
             180.0,
@@ -101,7 +101,7 @@ pub fn glass_panel(
                 .right(px(0.0))
                 .bottom(px(0.0))
                 .rounded(radius)
-                .border_width(px(glass.border_thickness.max(1.0)))
+                .border(px(glass.border_thickness.max(1.0)))
                 .border_color(rgba(glass.highlight_color))
                 .into_any_element(),
         );
@@ -127,7 +127,7 @@ pub fn glass_panel(
                         .bg(linear_gradient(
                             180.0,
                             linear_color_stop(rgba(glass.reflection_color), 0.0),
-                            linear_color_stop(rgba(glass.reflection_color) & 0xffff_ff00, 1.0),
+                            linear_color_stop(rgba(glass.reflection_color).alpha(0.0), 1.0),
                         )),
                 )
                 .into_any_element(),

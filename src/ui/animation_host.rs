@@ -27,6 +27,7 @@ use gpui::{App, Window};
 
 use crate::animation::{AnimationConfig, AnimationDriver, AnimationPlan, ChannelId, Timeline};
 use crate::appearance::{AnimationQuality, GlassConfig};
+use crate::config::IconSettings;
 
 /// Owns the frame clock and the animation channels for the whole application.
 pub struct AnimationHost {

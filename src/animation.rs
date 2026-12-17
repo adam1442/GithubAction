@@ -88,17 +88,17 @@ impl Default for Easing {
 
 impl Easing {
     /// Options offered by the settings window.
-    pub const ALL: [(&'static str, Easing); 5] = [
-        ("Linear", Easing::Linear),
-        ("Ease In", Easing::EaseIn),
-        ("Ease Out", Easing::EaseOut),
-        ("Ease In Out", Easing::EaseInOut),
+    pub const ALL: [(Easing, &'static str); 5] = [
+        (Easing::Linear, "Linear"),
+        (Easing::EaseIn, "Ease In"),
+        (Easing::EaseOut, "Ease Out"),
+        (Easing::EaseInOut, "Ease In Out"),
         (
-            "Spring",
             Easing::Spring {
                 stiffness: DEFAULT_SPRING_STIFFNESS,
                 damping: DEFAULT_SPRING_DAMPING,
             },
+            "Spring",
         ),
     ];
 
@@ -1012,7 +1012,7 @@ mod tests {
 
     #[test]
     fn easing_endpoints_are_exact() {
-        for (_, easing) in Easing::ALL {
+        for (easing, _) in Easing::ALL {
             assert!(easing.sample(0.0).abs() < 1e-6, "{easing:?} at 0");
             assert!((easing.sample(1.0) - 1.0).abs() < 1e-6, "{easing:?} at 1");
         }
@@ -1022,7 +1022,7 @@ mod tests {
     fn easing_is_monotonic() {
         // The closed-form curves never go backwards. A spring is *allowed* to overshoot and
         // settle - that is covered by `spring_starts_at_zero_and_settles_on_one`.
-        for (name, easing) in Easing::ALL {
+        for (easing, name) in Easing::ALL {
             if easing.can_overshoot() {
                 continue;
             }
@@ -1058,7 +1058,7 @@ mod tests {
 
     #[test]
     fn easing_stays_within_bounds() {
-        for (name, easing) in Easing::ALL {
+        for (easing, name) in Easing::ALL {
             for step in 0..=200 {
                 let value = easing.sample(step as f32 / 200.0);
                 assert!(
@@ -1154,7 +1154,7 @@ mod tests {
 
     #[test]
     fn only_springs_may_overshoot() {
-        for (_, easing) in Easing::ALL {
+        for (easing, _) in Easing::ALL {
             assert_eq!(
                 easing.can_overshoot(),
                 matches!(easing, Easing::Spring { .. })
@@ -1164,7 +1164,7 @@ mod tests {
 
     #[test]
     fn easing_clamps_and_survives_bad_input() {
-        for (_, easing) in Easing::ALL {
+        for (easing, _) in Easing::ALL {
             assert_eq!(easing.sample(-1.0), easing.sample(0.0));
             assert_eq!(easing.sample(2.0), easing.sample(1.0));
             assert!(easing.sample(f32::NAN).is_finite());
@@ -1173,7 +1173,7 @@ mod tests {
 
     #[test]
     fn easing_round_trips_through_json() {
-        for (_, easing) in Easing::ALL {
+        for (easing, _) in Easing::ALL {
             let json = serde_json::to_string(&easing).unwrap();
             let back: Easing = serde_json::from_str(&json).unwrap();
             assert_eq!(easing, back);
