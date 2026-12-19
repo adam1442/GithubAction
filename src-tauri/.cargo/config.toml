@@ -1,2 +1,4 @@
+# Static CRT: the portable exe needs no Visual C++ redistributable.
+# NOTE: cargo reads this file only when it is run from inside src-tauri/ (the Tauri CLI and the CI workflow do that).
 [target.x86_64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static"]

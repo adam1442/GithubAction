@@ -26,10 +26,6 @@ export interface Settings {
   restoreSession: boolean;
   restoreScrollback: boolean;
   confirmClose: boolean;
-  shellIntegration: boolean;
-  explorerIntegration: boolean;
-  explorerAutoRepair: boolean;
-  explorerHintDismissed: boolean;
   startDirectory: string;
   language: 'en';
   // Appearance
@@ -102,6 +98,10 @@ export interface Settings {
   gitIgnoreSubmodules: boolean;
   /** Stored only: the Rust backend (Stage 07) uses it to find git.exe. Empty = PATH lookup. */
   gitPath: string;
+  /** Stage 07: inject the Kekenik shell-integration scripts into shells started by the desktop app (Rust reads it from settings.json). */
+  shellIntegration: boolean;
+  /** Stage 07: re-point the Explorer context-menu entries when the portable folder was moved (Rust reads it at startup). */
+  explorerAutoRepair: boolean;
   // Colorful output
   highlight: HighlightSettings;
   // Keys
@@ -116,10 +116,6 @@ export const defaultSettings: Settings = {
   restoreSession: true,
   restoreScrollback: false,
   confirmClose: true,
-  shellIntegration: true,
-  explorerIntegration: false,
-  explorerAutoRepair: true,
-  explorerHintDismissed: false,
   startDirectory: '',
   language: 'en',
   themeId: 'kekenik-midnight',
@@ -184,6 +180,8 @@ export const defaultSettings: Settings = {
   gitDiffMode: 'unified',
   gitIgnoreSubmodules: false,
   gitPath: '',
+  shellIntegration: true,
+  explorerAutoRepair: true,
   highlight: {
     enabled: true,
     intensity: 'normal',
@@ -205,7 +203,6 @@ type ScalarKey = Exclude<keyof Settings, 'highlight' | 'keybindings' | 'customTh
 
 export const FIELDS: Record<ScalarKey, Field> = {
   onboarded: { t: 'bool' }, restoreSession: { t: 'bool' }, restoreScrollback: { t: 'bool' }, confirmClose: { t: 'bool' },
-  shellIntegration: { t: 'bool' }, explorerIntegration: { t: 'bool' }, explorerAutoRepair: { t: 'bool' }, explorerHintDismissed: { t: 'bool' },
   startDirectory: { t: 'str', max: 500 }, language: { t: 'enum', v: ['en'] },
   themeId: { t: 'str', max: 80 }, density: { t: 'enum', v: ['comfortable', 'compact'] },
   fontFamily: { t: 'str', max: 200 }, fontSize: { t: 'num', min: 9, max: 28, int: true },
@@ -231,6 +228,7 @@ export const FIELDS: Record<ScalarKey, Field> = {
   gitEnabled: { t: 'bool' }, gitShowInTabs: { t: 'bool' }, gitShowInStatusBar: { t: 'bool' }, gitShowAheadBehind: { t: 'bool' },
   gitRefreshOnFocus: { t: 'bool' }, gitMaxFiles: { t: 'num', min: 100, max: 20000, int: true }, gitDiffMode: { t: 'enum', v: ['unified', 'split'] },
   gitIgnoreSubmodules: { t: 'bool' }, gitPath: { t: 'str', max: 500 },
+  shellIntegration: { t: 'bool' }, explorerAutoRepair: { t: 'bool' },
 };
 
 export interface SettingsIssue { path: string; message: string }

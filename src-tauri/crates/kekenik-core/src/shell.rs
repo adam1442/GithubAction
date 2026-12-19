@@ -1,0 +1,300 @@
+//! Turns a profile into the exact process to start: arguments, environment and shell-integration injection.
+use crate::integration::{IntegrationPaths, CMD_PROMPT};
+use crate::profiles::ProfileDef;
+use std::collections::HashMap;
+use std::path::Path;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShellKind {
+    Powershell,
+    Cmd,
+    GitBash,
+    Bash,
+    Wsl,
+    Other,
+}
+
+pub fn classify(p: &ProfileDef) -> ShellKind {
+    match p.kind.as_str() {
+        "pwsh" | "powershell" => return ShellKind::Powershell,
+        "cmd" => return ShellKind::Cmd,
+        "gitbash" => return ShellKind::GitBash,
+        "wsl" => return ShellKind::Wsl,
+        _ => {}
+    }
+    let normalized = p.command.replace('\\', "/");
+    let stem = Path::new(&normalized).file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
+    match stem.as_str() {
+        "pwsh" | "powershell" => ShellKind::Powershell,
+        "cmd" => ShellKind::Cmd,
+        "bash" | "sh" => ShellKind::Bash,
+        "wsl" => ShellKind::Wsl,
+        _ => ShellKind::Other,
+    }
+}
+
+pub struct LaunchInput<'a> {
+    pub profile: &'a ProfileDef,
+    /// `SpawnOptions.cwd` (wins over the profile's own cwd).
+    pub cwd: Option<&'a str>,
+    /// `SpawnOptions.env` (wins over the profile env).
+    pub env: &'a HashMap<String, String>,
+    /// `None` = shell integration disabled.
+    pub integration: Option<&'a IntegrationPaths>,
+    pub app_version: &'a str,
+    pub home: Option<String>,
+    /// Current value of `WSLENV` of this process (WSL profiles extend it).
+    pub parent_wslenv: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Launch {
+    pub program: String,
+    pub args: Vec<String>,
+    pub cwd: Option<String>,
+    pub env: Vec<(String, String)>,
+}
+
+fn set(env: &mut Vec<(String, String)>, key: &str, value: &str) {
+    env.retain(|(k, _)| !k.eq_ignore_ascii_case(key));
+    env.push((key.to_string(), value.to_string()));
+}
+
+fn has_flag(args: &[String], flags: &[&str]) -> bool {
+    args.iter().any(|a| flags.iter().any(|f| a.eq_ignore_ascii_case(f)))
+}
+
+fn expand_home(path: &str, home: Option<&str>) -> String {
+    match home {
+        Some(h) if path == "~" => h.to_string(),
+        Some(h) if path.starts_with("~/") || path.starts_with("~\\") => format!("{}{}{}", h.trim_end_matches(['\\', '/']), std::path::MAIN_SEPARATOR, &path[2..]),
+        _ => path.to_string(),
+    }
+}
+
+/// First existing directory among the candidates, else the home directory, else `None` (inherit).
+pub fn resolve_cwd(candidates: &[Option<&str>], home: Option<&str>) -> Option<String> {
+    for c in candidates.iter().flatten() {
+        let c = c.trim();
+        if c.is_empty() {
+            continue;
+        }
+        let expanded = expand_home(c, home);
+        if Path::new(&expanded).is_dir() {
+            return Some(expanded);
+        }
+    }
+    home.filter(|h| Path::new(h).is_dir()).map(|h| h.to_string())
+}
+
+fn ps_quote(s: &str) -> String {
+    s.replace('\'', "''")
+}
+
+pub fn build_launch(i: &LaunchInput) -> Launch {
+    let p = i.profile;
+    let kind = classify(p);
+    let cwd = resolve_cwd(&[i.cwd, p.cwd.as_deref()], i.home.as_deref());
+    let mut args = p.args.clone();
+    let mut env: Vec<(String, String)> = Vec::new();
+    set(&mut env, "TERM", "xterm-256color");
+    set(&mut env, "COLORTERM", "truecolor");
+    set(&mut env, "TERM_PROGRAM", "Kekenik");
+    set(&mut env, "TERM_PROGRAM_VERSION", i.app_version);
+
+    match kind {
+        ShellKind::Powershell => {
+            if let Some(int) = i.integration {
+                if !has_flag(&args, &["-command", "-c", "-file", "-f", "-encodedcommand", "-e", "-ec"]) {
+                    // Reading the script as text avoids the execution policy (it only governs script *files*), and nothing machine-wide is changed.
+                    if !has_flag(&args, &["-noexit"]) {
+                        args.push("-NoExit".to_string());
+                    }
+                    args.push("-Command".to_string());
+                    args.push(format!(". ([scriptblock]::Create([IO.File]::ReadAllText('{}')))", ps_quote(&int.ps1)));
+                }
+            }
+        }
+        ShellKind::Cmd => {
+            if i.integration.is_some() && !has_flag(&args, &["/c", "/k", "/r"]) {
+                set(&mut env, "PROMPT", CMD_PROMPT);
+            }
+        }
+        ShellKind::GitBash | ShellKind::Bash => {
+            if kind == ShellKind::GitBash {
+                set(&mut env, "CHERE_INVOKING", "1");
+                if std::env::var_os("LANG").is_none() {
+                    set(&mut env, "LANG", "en_US.UTF-8");
+                }
+            }
+            if let Some(int) = i.integration {
+                if !has_flag(&args, &["-c"]) {
+                    let login = args.iter().any(|a| a == "--login" || a == "-l");
+                    let mut rest: Vec<String> = args.iter().filter(|a| *a != "--login" && *a != "-l").cloned().collect();
+                    if !rest.iter().any(|a| a == "-i") {
+                        rest.push("-i".to_string());
+                    }
+                    // `--login` ignores --rcfile, so the wrapper replays the login files itself (KEKENIK_LOGIN).
+                    let mut new_args = vec!["--rcfile".to_string(), IntegrationPaths::forward(&int.bashrc)];
+                    new_args.extend(rest);
+                    args = new_args;
+                    if login {
+                        set(&mut env, "KEKENIK_LOGIN", "1");
+                    }
+                    set(&mut env, "KEKENIK_BASH_INTEGRATION", &IntegrationPaths::forward(&int.bash));
+                }
+            }
+        }
+        ShellKind::Wsl => {
+            if let Some(dir) = &cwd {
+                if !has_flag(&args, &["--cd"]) {
+                    args.push("--cd".to_string());
+                    args.push(dir.clone());
+                }
+            }
+            if let Some(int) = i.integration {
+                // Works for bash only (other login shells ignore it): the first prompt sources the integration, which re-arms itself.
+                set(&mut env, "KEKENIK_BASH_INTEGRATION", &int.bash);
+                set(&mut env, "PROMPT_COMMAND", "PROMPT_COMMAND=;[ -r \"$KEKENIK_BASH_INTEGRATION\" ] && . \"$KEKENIK_BASH_INTEGRATION\" && __kekenik_precmd");
+                let mut wslenv = i.parent_wslenv.clone().unwrap_or_default();
+                for item in ["KEKENIK_BASH_INTEGRATION/p", "PROMPT_COMMAND", "TERM_PROGRAM", "COLORTERM"] {
+                    if !wslenv.split(':').any(|e| e == item) {
+                        if !wslenv.is_empty() {
+                            wslenv.push(':');
+                        }
+                        wslenv.push_str(item);
+                    }
+                }
+                set(&mut env, "WSLENV", &wslenv);
+            }
+        }
+        ShellKind::Other => {}
+    }
+
+    if let Some(extra) = &p.env {
+        for (k, v) in extra {
+            set(&mut env, k, v);
+        }
+    }
+    for (k, v) in i.env {
+        set(&mut env, k, v);
+    }
+    Launch { program: p.command.clone(), args, cwd, env }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn profile(kind: &str, command: &str, args: &[&str]) -> ProfileDef {
+        ProfileDef {
+            id: kind.into(),
+            name: kind.into(),
+            kind: kind.into(),
+            command: command.into(),
+            args: args.iter().map(|s| s.to_string()).collect(),
+            detected: true,
+            ..Default::default()
+        }
+    }
+
+    fn paths() -> IntegrationPaths {
+        IntegrationPaths {
+            dir: "D:\\K\\KekenikData\\shell-integration".into(),
+            ps1: r"D:\K\it's\kekenik.ps1".into(),
+            bash: r"D:\K\kekenik.bash".into(),
+            bashrc: r"D:\K\kekenik-bashrc.sh".into(),
+        }
+    }
+
+    fn launch(p: &ProfileDef, int: Option<&IntegrationPaths>) -> Launch {
+        let env = HashMap::new();
+        build_launch(&LaunchInput { profile: p, cwd: None, env: &env, integration: int, app_version: "0.7.0", home: None, parent_wslenv: Some("FOO/p".into()) })
+    }
+
+    fn get<'a>(l: &'a Launch, k: &str) -> Option<&'a str> {
+        l.env.iter().find(|(key, _)| key == k).map(|(_, v)| v.as_str())
+    }
+
+    #[test]
+    fn base_env_always_set() {
+        let l = launch(&profile("custom", "foo.exe", &["x"]), None);
+        assert_eq!(get(&l, "TERM"), Some("xterm-256color"));
+        assert_eq!(get(&l, "COLORTERM"), Some("truecolor"));
+        assert_eq!(get(&l, "TERM_PROGRAM"), Some("Kekenik"));
+        assert_eq!(l.args, vec!["x"]);
+    }
+
+    #[test]
+    fn powershell_injection_escapes_quotes() {
+        let int = paths();
+        let l = launch(&profile("pwsh", "pwsh.exe", &["-NoLogo"]), Some(&int));
+        assert_eq!(&l.args[..3], ["-NoLogo", "-NoExit", "-Command"]);
+        assert!(l.args[3].contains("it''s"));
+        let off = launch(&profile("pwsh", "pwsh.exe", &["-NoLogo"]), None);
+        assert_eq!(off.args, vec!["-NoLogo"]);
+        let own = launch(&profile("pwsh", "pwsh.exe", &["-Command", "dir"]), Some(&int));
+        assert_eq!(own.args, vec!["-Command", "dir"]);
+    }
+
+    #[test]
+    fn cmd_uses_prompt_env() {
+        let l = launch(&profile("cmd", "cmd.exe", &[]), Some(&paths()));
+        assert_eq!(get(&l, "PROMPT"), Some(CMD_PROMPT));
+        assert!(launch(&profile("cmd", "cmd.exe", &[]), None).env.iter().all(|(k, _)| k != "PROMPT"));
+    }
+
+    #[test]
+    fn git_bash_login_and_rcfile() {
+        let int = paths();
+        let on = launch(&profile("gitbash", "bash.exe", &["--login", "-i"]), Some(&int));
+        assert_eq!(on.args, vec!["--rcfile", "D:/K/kekenik-bashrc.sh", "-i"]);
+        assert_eq!(get(&on, "KEKENIK_LOGIN"), Some("1"));
+        assert_eq!(get(&on, "KEKENIK_BASH_INTEGRATION"), Some("D:/K/kekenik.bash"));
+        assert_eq!(get(&on, "CHERE_INVOKING"), Some("1"));
+        let off = launch(&profile("gitbash", "bash.exe", &["--login", "-i"]), None);
+        assert_eq!(off.args, vec!["--login", "-i"]);
+        assert_eq!(get(&off, "CHERE_INVOKING"), Some("1"));
+    }
+
+    #[test]
+    fn wsl_gets_wslenv_and_cd() {
+        let dir = std::env::temp_dir();
+        let d = dir.to_string_lossy().to_string();
+        let int = paths();
+        let p = profile("wsl", "wsl.exe", &["-d", "Ubuntu"]);
+        let env = HashMap::new();
+        let l = build_launch(&LaunchInput { profile: &p, cwd: Some(&d), env: &env, integration: Some(&int), app_version: "1", home: None, parent_wslenv: Some("FOO/p".into()) });
+        assert_eq!(&l.args[..2], ["-d", "Ubuntu"]);
+        assert_eq!(l.args[2], "--cd");
+        assert_eq!(l.args[3], d);
+        let wslenv = get(&l, "WSLENV").unwrap();
+        assert!(wslenv.starts_with("FOO/p:") && wslenv.contains("KEKENIK_BASH_INTEGRATION/p") && wslenv.contains("PROMPT_COMMAND"));
+    }
+
+    #[test]
+    fn classifies_custom_by_command_stem() {
+        assert_eq!(classify(&profile("custom", r"C:\Tools\PWSH.exe", &[])), ShellKind::Powershell);
+        assert_eq!(classify(&profile("custom", "/usr/bin/bash", &[])), ShellKind::Bash);
+        assert_eq!(classify(&profile("custom", "nu.exe", &[])), ShellKind::Other);
+    }
+
+    #[test]
+    fn cwd_resolution_prefers_existing_dirs_and_expands_home() {
+        let tmp = std::env::temp_dir();
+        let t = tmp.to_string_lossy().to_string();
+        assert_eq!(resolve_cwd(&[Some("/definitely/not/here"), Some(&t)], None).as_deref(), Some(t.as_str()));
+        assert_eq!(resolve_cwd(&[Some("~")], Some(&t)).as_deref(), Some(t.as_str()));
+        assert_eq!(resolve_cwd(&[None, Some("")], Some(&t)).as_deref(), Some(t.as_str()));
+        assert_eq!(resolve_cwd(&[Some("/nope")], None), None);
+    }
+
+    #[test]
+    fn spawn_env_overrides_profile_env() {
+        let mut p = profile("custom", "x.exe", &[]);
+        p.env = Some(HashMap::from([("A".to_string(), "profile".to_string())]));
+        let env = HashMap::from([("A".to_string(), "spawn".to_string())]);
+        let l = build_launch(&LaunchInput { profile: &p, cwd: None, env: &env, integration: None, app_version: "1", home: None, parent_wslenv: None });
+        assert_eq!(get(&l, "A"), Some("spawn"));
+    }
+}

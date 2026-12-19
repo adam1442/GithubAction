@@ -11,7 +11,8 @@ import { TabStrip } from './TabStrip';
 export function Titlebar({ backend }: { backend: Backend }) {
   const maximized = useStore(appStore, (s) => s.maximized);
   const onDoubleClick = (e: MouseEvent) => {
-    if ((e.target as HTMLElement).hasAttribute('data-tauri-drag-region')) void backend.window.toggleMaximize();
+    // the Tauri runtime already maximises on a drag-region double click; only the simulated window needs this
+    if (backend.kind === 'mock' && (e.target as HTMLElement).hasAttribute('data-tauri-drag-region')) void backend.window.toggleMaximize();
   };
   return (
     <header class="titlebar" data-tauri-drag-region onDblClick={onDoubleClick}>

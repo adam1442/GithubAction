@@ -1,5 +1,16 @@
-use crate::state::AppState;
+use super::blocking;
+use crate::state::Shared;
 use kekenik_core::storage;
 use tauri::State;
-#[tauri::command] pub fn storage_load(state: State<'_, AppState>, key: String) -> Result<Option<String>, String> { storage::load(&state.data_dir, &key) }
-#[tauri::command] pub fn storage_save(state: State<'_, AppState>, key: String, value: String) -> Result<(), String> { storage::save(&state.data_dir, &key, &value) }
+
+#[tauri::command]
+pub async fn storage_load(state: State<'_, Shared>, key: String) -> Result<Option<String>, String> {
+    let st = Shared::clone(state.inner());
+    blocking(move || storage::load(&st.data.path, &key)).await
+}
+
+#[tauri::command]
+pub async fn storage_save(state: State<'_, Shared>, key: String, value: String) -> Result<(), String> {
+    let st = Shared::clone(state.inner());
+    blocking(move || storage::save(&st.data.path, &key, &value)).await
+}

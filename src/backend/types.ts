@@ -112,13 +112,23 @@ export interface Backend {
     setAlwaysOnTop(v: boolean): Promise<void>;
     startDragging(): Promise<void>;
     onMaximizeChange(cb: (m: boolean) => void): () => void;
+    /** Stage 07 (additive, desktop only): Acrylic/Mica behind a translucent window. */
+    setEffect?(effect: 'none' | 'acrylic' | 'mica'): Promise<void>;
   };
   system: {
     openExternal(url: string): Promise<void>;
     appVersion(): Promise<string>;
     dataDir(): Promise<string | null>;
-    explorerIntegration: { supported: boolean; status(): Promise<boolean>; set(enabled: boolean): Promise<void>; path(): Promise<string> };
+    explorerIntegration: { supported: boolean; status(): Promise<boolean>; set(enabled: boolean): Promise<void> };
     onOpenRequest(cb: (r: { cwd?: string; profileId?: string }) => void): () => void;
+    /** Stage 07 (additive, desktop only): path of the running exe (shown next to the Explorer integration switch). */
+    exePath?(): Promise<string | null>;
+    /** Stage 07 (additive, desktop only): the frontend painted for the first time, so the native window may be shown. */
+    appReady?(): Promise<void>;
+    /** Stage 07 (additive, desktop only): files/folders dropped on the window; `pos` is in physical pixels. */
+    /** Stage 07 (additive, desktop only): for each path, whether it is a directory. */
+    pathKinds?(paths: string[]): Promise<boolean[]>;
+    onFileDrop?(cb: (paths: string[], pos: { x: number; y: number }) => void): () => void;
   };
 }
 

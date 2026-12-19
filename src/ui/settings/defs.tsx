@@ -8,7 +8,7 @@ import { globalTheme } from '../../theme/themeStore';
 import { ColorField } from './ColorPicker';
 import { Segmented, Select, Slider, Stepper, Switch, TextInput } from './controls';
 import { runCommand } from '../../app/commands';
-import { ExplorerIntegrationControl } from './ExplorerIntegrationControl';
+import { ExplorerIntegrationControl } from './ExplorerRow';
 
 export type SectionId = 'general' | 'appearance' | 'themes' | 'terminal' | 'persian' | 'colorful' | 'git' | 'profiles' | 'keybindings' | 'advanced' | 'about';
 
@@ -88,10 +88,12 @@ export function buildDefs(c: DefCtx): Def[] {
       render: () => <Switch label="Restore scrollback" on={s.restoreScrollback} onChange={(v) => set({ restoreScrollback: v })} />, disabled: !s.restoreSession }),
     d({ id: 'confirmClose', section: 'general', title: 'Confirm on close', desc: 'Ask before closing a window with running processes.', keywords: 'quit exit warning',
       render: () => <Switch label="Confirm on close" on={s.confirmClose} onChange={(v) => set({ confirmClose: v })} />, note: c.web ? 'Enforced by the desktop app; the web preview has no real processes.' : undefined }),
-    d({ id: 'shellIntegration', section: 'general', title: 'Shell integration', desc: 'Inject prompt, cwd and exit markers into supported shells.', keywords: 'osc prompt shell integration',
-      render: () => <Switch label="Shell integration" on={s.shellIntegration} onChange={(v) => set({ shellIntegration: v })} />, note: c.web ? 'The simulated shell already emits integration markers.' : undefined }),
-    d({ id: 'explorerIntegration', section: 'general', title: 'Windows Explorer integration', desc: 'Add “Open Kekenik Terminal here” for folders and drives. HKCU only; no administrator rights.', keywords: 'explorer context menu registry portable',
-      render: () => <ExplorerIntegrationControl web={c.web} on={s.explorerIntegration} onChange={(v) => set({ explorerIntegration: v })} />, note: c.web ? 'Desktop app only.' : 'The entry is repaired automatically when the portable folder moves.' }),
+    d({ id: 'shellIntegration', section: 'general', title: 'Shell integration', desc: 'Lets PowerShell, cmd and bash report their folder and command status (Git info, tab titles). Applies to new sessions.', keywords: 'osc 133 prompt cwd powershell bash zsh',
+      render: () => <Switch label="Shell integration" on={s.shellIntegration && !c.web} disabled={c.web} onChange={(v) => set({ shellIntegration: v })} />, disabled: c.web, note: c.web ? 'Desktop app only.' : undefined }),
+    d({ id: 'explorerIntegration', section: 'general', title: 'Windows Explorer integration', desc: 'Adds “Open Kekenik Terminal here” to the right-click menu of folders, drive roots and folder backgrounds. Current user only, no admin rights.', keywords: 'context menu right click registry open here explorer',
+      render: () => <ExplorerIntegrationControl web={c.web} />, disabled: c.web, note: c.web ? 'Available in the Windows desktop app.' : undefined }),
+    d({ id: 'explorerAutoRepair', section: 'general', title: 'Repair Explorer entry after moving the app', desc: 'If you move this portable folder, the Explorer entry is silently pointed at the new location on the next start.', keywords: 'move relocate fix registry context menu',
+      render: () => <Switch label="Repair Explorer entry after moving the app" on={s.explorerAutoRepair && !c.web} disabled={c.web} onChange={(v) => set({ explorerAutoRepair: v })} />, disabled: c.web }),
     d({ id: 'startDirectory', section: 'general', title: 'Start directory', desc: 'Working directory for new sessions. Empty = the profile’s own.', keywords: 'cwd folder path home',
       render: () => <TextInput label="Start directory" mono value={s.startDirectory} placeholder="e.g. C:\Projects or ~" onChange={(v) => set({ startDirectory: v })} width={280} /> }),
     d({ id: 'language', section: 'general', title: 'Language', desc: 'Interface language. More languages will follow.', keywords: 'locale',

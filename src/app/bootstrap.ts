@@ -14,27 +14,14 @@ import { installErrorToasts } from './errors';
 import { markOnce } from './perf';
 import { preloadLazyChunks } from './preload';
 import { installVisibility } from './visibility';
+import { installDesktop } from './desktop';
 import { onPromptReady } from '../terminal/shellIntegration';
 import { installGlobalKeybindings } from './keybindings';
 import { installPersistence, restoreWorkspace } from './persistence';
 import { initProfiles } from './profiles';
-import { initSettings, updateSettings } from './settings';
-import type { Backend } from '../backend/types';
+import { initSettings } from './settings';
 import { appStore } from './store';
 import { openModal } from './ui';
-
-function maybeOfferExplorer(backend: Backend): void {
-  if (backend.kind !== 'tauri') return;
-  const current = appStore.get().settings;
-  if (current.explorerHintDismissed) return;
-  void backend.system.explorerIntegration.status().then((enabled) => {
-    if (enabled) { updateSettings({ explorerHintDismissed: true }); return; }
-    if (!window.confirm('Enable “Open Kekenik Terminal here” in Windows Explorer? You can change this later in Settings → General.')) {
-      updateSettings({ explorerHintDismissed: true }); return;
-    }
-    return backend.system.explorerIntegration.set(true).then(() => updateSettings({ explorerIntegration: true, explorerHintDismissed: true }));
-  }).catch(() => updateSettings({ explorerHintDismissed: true }));
-}
 
 export async function bootstrap(): Promise<void> {
   const backend = getBackend();
@@ -64,10 +51,6 @@ export async function bootstrap(): Promise<void> {
     if (!appStore.get().workspace.tabs.length) newTab(); else controller?.focusActive();
   };
   render(h(App, { backend, onReopen }), document.getElementById('root')!);
-  if (backend.kind === 'tauri') {
-    void import('./native').then((m) => m.installNativeShell(backend));
-    requestAnimationFrame(() => maybeOfferExplorer(backend));
-  }
   const host = document.getElementById('pane-host')!;
 
   await initProfiles(backend);
@@ -83,11 +66,8 @@ export async function bootstrap(): Promise<void> {
   const workspace = restored?.ws ?? addTab(emptyWorkspace, createTab(defaultProfileId));
   appStore.set({ workspace, ready: true });
   controller.start();
-  backend.system.onOpenRequest((request) => {
-    if (request.cwd || request.profileId) newTab(request.profileId, request.cwd);
-    controller?.focusActive();
-  });
   installGit(backend);
+  installDesktop(backend);
   installPersistence(backend, controller);
   if (!settings.onboarded) openModal({ kind: 'onboarding' });
   if (DEBUG) void import('./debugStats').then((m) => { if (controller) m.installDebugStats(controller); });

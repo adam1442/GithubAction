@@ -1,228 +1,486 @@
-use crate::profiles::ProfileManager;
-use crate::types::{ProfileDef, SpawnOptions};
+//! PTY manager on top of `portable-pty` (ConPTY on Windows).
+//!
+//! Threads per PTY (all blocked when idle → 0 % CPU, no timers, no polling):
+//! * reader  — blocking `read`, pushes bytes into a shared buffer; blocks on the flow gate when the UI is behind.
+//! * pump    — waits on a condvar, coalesces bursts (≤ 4 ms) and hands one chunk to the sink.
+//! * waiter  — `child.wait()`; on exit stores the code and drops the master (ConPTY never reports EOF otherwise).
+//! * writer  — owns the PTY writer; `write` only enqueues, so IPC threads never block on a busy shell.
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
-use std::collections::{HashMap, HashMap as Sessions};
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
-use std::thread::JoinHandle;
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::thread;
+use std::time::{Duration, Instant};
 
-pub const FLOW_LIMIT: usize = 128 * 1024;
-const READ_BUFFER: usize = 32 * 1024;
-pub type DataCallback = Box<dyn Fn(Vec<u8>) + Send + Sync + 'static>;
-pub type ExitCallback = Box<dyn Fn(Option<i32>) + Send + Sync + 'static>;
+/// Reading pauses while `read − acked` exceeds this many bytes (docs/BACKEND_CONTRACT.md → Stage 06).
+pub const FLOW_LIMIT: u64 = 128 * 1024;
+const READ_BUF: usize = 32 * 1024;
+const COALESCE_WINDOW: Duration = Duration::from_millis(4);
+/// Coalescing only kicks in while output is streaming; an isolated keystroke echo is sent immediately.
+const BURST_GAP: Duration = Duration::from_millis(8);
+const COALESCE_MAX: usize = 64 * 1024;
+const EXIT_WAIT: Duration = Duration::from_secs(3);
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PtyEvent {
+    Data(Vec<u8>),
+    /// Sent exactly once, after the last `Data`. `None` = killed / unknown.
+    Exit(Option<i32>),
+}
+
+pub type Sink = Arc<dyn Fn(PtyEvent) + Send + Sync>;
+
+#[derive(Default)]
+struct FlowState {
+    unacked: u64,
+    closed: bool,
+}
+
+/// Un-acked byte counter with a blocking wait (Mutex + Condvar).
+pub struct FlowGate {
+    state: Mutex<FlowState>,
+    cv: Condvar,
+    limit: u64,
+}
+
+impl FlowGate {
+    pub fn new(limit: u64) -> Self {
+        FlowGate { state: Mutex::new(FlowState::default()), cv: Condvar::new(), limit }
+    }
+    pub fn add(&self, n: u64) {
+        lock(&self.state).unacked += n;
+    }
+    pub fn ack(&self, n: u64) {
+        let mut s = lock(&self.state);
+        s.unacked = s.unacked.saturating_sub(n);
+        drop(s);
+        self.cv.notify_all();
+    }
+    pub fn unacked(&self) -> u64 {
+        lock(&self.state).unacked
+    }
+    /// Blocks (no CPU) while un-acked > limit. Returns false once the gate is closed.
+    pub fn wait_ready(&self) -> bool {
+        let mut s = lock(&self.state);
+        while s.unacked > self.limit && !s.closed {
+            s = self.cv.wait(s).unwrap_or_else(|p| p.into_inner());
+        }
+        !s.closed
+    }
+    pub fn close(&self) {
+        lock(&self.state).closed = true;
+        self.cv.notify_all();
+    }
+}
+
+struct Pending {
+    buf: Vec<u8>,
+    eof: bool,
+}
+
+struct Pump {
+    m: Mutex<Pending>,
+    cv: Condvar,
+}
+
+struct ExitSlot {
+    code: Mutex<Option<Option<i32>>>,
+    cv: Condvar,
+    killed: AtomicBool,
+}
+
+impl ExitSlot {
+    fn set(&self, code: Option<i32>) {
+        *lock(&self.code) = Some(code);
+        self.cv.notify_all();
+    }
+    fn wait(&self, timeout: Duration) -> Option<i32> {
+        let deadline = Instant::now() + timeout;
+        let mut g = lock(&self.code);
+        loop {
+            if let Some(code) = *g {
+                return code;
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return None;
+            }
+            g = self.cv.wait_timeout(g, deadline - now).unwrap_or_else(|p| p.into_inner()).0;
+        }
+    }
+}
+
+fn reader_loop(mut reader: Box<dyn Read + Send>, gate: Arc<FlowGate>, pump: Arc<Pump>) {
+    let mut buf = vec![0u8; READ_BUF];
+    loop {
+        if !gate.wait_ready() {
+            break;
+        }
+        match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                gate.add(n as u64);
+                lock(&pump.m).buf.extend_from_slice(&buf[..n]);
+                pump.cv.notify_one();
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    lock(&pump.m).eof = true;
+    pump.cv.notify_one();
+}
+
+fn pump_loop(pump: Arc<Pump>, sink: Sink, exit: Arc<ExitSlot>) {
+    let mut last_send: Option<Instant> = None;
+    loop {
+        let mut p = lock(&pump.m);
+        while p.buf.is_empty() && !p.eof {
+            p = pump.cv.wait(p).unwrap_or_else(|e| e.into_inner());
+        }
+        if p.buf.is_empty() {
+            break;
+        }
+        let streaming = last_send.map_or(false, |t| t.elapsed() < BURST_GAP);
+        if streaming && !p.eof {
+            let deadline = Instant::now() + COALESCE_WINDOW;
+            while p.buf.len() < COALESCE_MAX && !p.eof {
+                let now = Instant::now();
+                if now >= deadline {
+                    break;
+                }
+                p = pump.cv.wait_timeout(p, deadline - now).unwrap_or_else(|e| e.into_inner()).0;
+            }
+        }
+        let chunk = std::mem::take(&mut p.buf);
+        drop(p);
+        sink(PtyEvent::Data(chunk));
+        last_send = Some(Instant::now());
+    }
+    let code = exit.wait(EXIT_WAIT);
+    let reported = if exit.killed.load(Ordering::SeqCst) { None } else { code };
+    sink(PtyEvent::Exit(reported));
+}
 
 #[derive(Debug, Clone)]
-pub struct ShellIntegration { pub enabled: bool, pub directory: PathBuf }
-impl ShellIntegration {
-    pub fn new(directory: PathBuf, enabled: bool) -> Self { Self { enabled, directory } }
+pub struct SpawnSpec {
+    pub program: String,
+    pub args: Vec<String>,
+    pub cwd: Option<String>,
+    pub env: Vec<(String, String)>,
+    pub cols: u16,
+    pub rows: u16,
 }
 
-struct Flow { unacked: usize, closed: bool }
-struct PtySession {
-    flow: Mutex<Flow>, cv: Condvar,
-    writer: Mutex<Option<Box<dyn Write + Send>>>,
-    master: Mutex<Option<Box<dyn MasterPty>>>,
-    killer: Mutex<Option<Box<dyn ChildKiller + Send + Sync>>>,
-    reader: Mutex<Option<JoinHandle<()>>>,
+/// Finds an executable like CreateProcess would: explicit paths are checked as is, bare names are searched in PATH (+ PATHEXT on Windows).
+pub fn resolve_program(program: &str) -> Option<PathBuf> {
+    let direct = Path::new(program);
+    let present = |p: &Path| p.exists() || p.symlink_metadata().is_ok();
+    if direct.is_absolute() || program.contains('/') || program.contains('\\') {
+        return present(direct).then(|| direct.to_path_buf());
+    }
+    let path = std::env::var_os("PATH")?;
+    let exts: Vec<String> = if cfg!(windows) && direct.extension().is_none() {
+        std::env::var("PATHEXT")
+            .unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string())
+            .split(';')
+            .filter(|e| !e.is_empty())
+            .map(|e| e.to_string())
+            .collect()
+    } else {
+        vec![String::new()]
+    };
+    for dir in std::env::split_paths(&path) {
+        for ext in &exts {
+            let candidate = dir.join(format!("{program}{ext}"));
+            if present(&candidate) {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn kill_tree(pid: u32) {
+    let mut cmd = std::process::Command::new("taskkill");
+    cmd.args(["/PID", &pid.to_string(), "/T", "/F"]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    crate::winproc::no_window(&mut cmd);
+    let _ = cmd.status();
+}
+
+#[cfg(not(windows))]
+fn kill_tree(_pid: u32) {}
+
+pub struct Pty {
+    writer: Mutex<Option<Sender<Vec<u8>>>>,
+    master: Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>,
+    killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
+    gate: Arc<FlowGate>,
+    exit: Arc<ExitSlot>,
+    pid: Option<u32>,
     size: Mutex<(u16, u16)>,
-    on_data: DataCallback, on_exit: ExitCallback,
-    exited: AtomicBool, kill_requested: AtomicBool,
 }
 
-impl PtySession {
-    fn finish(&self, code: Option<i32>) {
-        if self.exited.swap(true, Ordering::SeqCst) { return; }
-        if let Ok(mut flow) = self.flow.lock() { flow.closed = true; flow.unacked = 0; }
-        self.cv.notify_all();
-        (self.on_exit)(code);
-    }
-    fn write(&self, bytes: &[u8]) -> Result<(), String> {
-        if self.exited.load(Ordering::SeqCst) { return Ok(()); }
-        let mut slot = self.writer.lock().map_err(|_| "PTY writer lock failed")?;
-        let writer = slot.as_mut().ok_or("PTY is closed")?;
-        writer.write_all(bytes).and_then(|_| writer.flush()).map_err(|e| format!("PTY write failed: {e}"))
-    }
-    fn resize(&self, cols: u16, rows: u16) -> Result<(), String> {
-        if self.exited.load(Ordering::SeqCst) { return Ok(()); }
-        let mut size = self.size.lock().map_err(|_| "PTY size lock failed")?;
-        if *size == (cols, rows) { return Ok(()); }
-        let master = self.master.lock().map_err(|_| "PTY master lock failed")?;
-        let master = master.as_ref().ok_or("PTY is closed")?;
-        master.resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 }).map_err(|e| e.to_string())?;
-        *size = (cols, rows);
-        Ok(())
-    }
-    fn ack(&self, n: usize) {
-        if let Ok(mut flow) = self.flow.lock() {
-            flow.unacked = flow.unacked.saturating_sub(n);
-            if flow.unacked <= FLOW_LIMIT { self.cv.notify_all(); }
+impl Pty {
+    pub fn spawn(spec: &SpawnSpec, sink: Sink) -> Result<Pty, String> {
+        let program = resolve_program(&spec.program).ok_or_else(|| format!("Executable not found: {}", spec.program))?;
+        let cols = spec.cols.max(1);
+        let rows = spec.rows.max(1);
+        let pair = native_pty_system()
+            .openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
+            .map_err(|e| format!("Spawn failed: {e}"))?;
+        let mut cmd = CommandBuilder::new(program.as_os_str());
+        cmd.args(&spec.args);
+        for (k, v) in &spec.env {
+            cmd.env(k, v);
         }
-    }
-    fn kill(&self) {
-        self.kill_requested.store(true, Ordering::SeqCst);
-        if let Ok(mut slot) = self.killer.lock() { if let Some(killer) = slot.as_mut() { let _ = killer.kill(); } }
-        if let Ok(mut slot) = self.writer.lock() { slot.take(); }
-        if let Ok(mut slot) = self.master.lock() { slot.take(); }
-        if let Ok(mut slot) = self.reader.lock() {
-            if let Some(handle) = slot.take() {
-                if handle.thread().id() != std::thread::current().id() { let _ = handle.join(); }
+        if let Some(cwd) = &spec.cwd {
+            cmd.cwd(cwd);
+        }
+        let mut child = pair.slave.spawn_command(cmd).map_err(|e| format!("Could not start \"{}\": {e}", spec.program))?;
+        drop(pair.slave);
+        let pid = child.process_id();
+        if let Some(pid) = pid {
+            crate::winjob::adopt(pid);
+        }
+        let io = pair.master.try_clone_reader().and_then(|r| pair.master.take_writer().map(|w| (r, w)));
+        let (reader, mut writer) = match io {
+            Ok(io) => io,
+            Err(e) => {
+                let _ = child.kill();
+                return Err(format!("Spawn failed: {e}"));
             }
-        }
-        self.finish(None);
-    }
-}
+        };
 
-pub struct PtyManager {
-    sessions: Mutex<Sessions<String, Arc<PtySession>>>,
-    next: AtomicU64,
-    profiles: ProfileManager,
-}
-impl Default for PtyManager { fn default() -> Self { Self::new() } }
-impl PtyManager {
-    pub fn new() -> Self { Self { sessions: Mutex::new(HashMap::new()), next: AtomicU64::new(1), profiles: ProfileManager::new() } }
-    pub fn list_profiles(&self) -> Result<Vec<ProfileDef>, String> { self.profiles.list() }
-    pub fn refresh_profiles(&self) -> Result<Vec<ProfileDef>, String> { self.profiles.refresh() }
-
-    fn session(&self, id: &str) -> Result<Arc<PtySession>, String> {
-        self.sessions.lock().map_err(|_| "PTY registry lock failed")?.get(id).cloned().ok_or_else(|| format!("Unknown PTY: {id}"))
-    }
-    fn reap(&self) {
-        if let Ok(mut sessions) = self.sessions.lock() { sessions.retain(|_, s| !s.exited.load(Ordering::SeqCst)); }
-    }
-    pub fn has_running(&self) -> bool {
-        self.sessions.lock().map(|s| s.values().any(|p| !p.exited.load(Ordering::SeqCst))).unwrap_or(false)
-    }
-
-    pub fn spawn(&self, opts: SpawnOptions, on_data: DataCallback, on_exit: ExitCallback, integration: ShellIntegration) -> Result<String, String> {
-        self.reap();
-        let profile = self.profiles.resolve(&opts)?;
-        let profile = prepare_profile(profile, &opts, &integration)?;
-        let looks_like_path = profile.command.contains('/') || profile.command.contains('\\') || Path::new(&profile.command).is_absolute();
-        if looks_like_path && !Path::new(&profile.command).is_file() { return Err(format!("Executable not found: {}", profile.command)); }
-        let size = PtySize { rows: opts.rows.max(1), cols: opts.cols.max(1), pixel_width: 0, pixel_height: 0 };
-        let pair = native_pty_system().openpty(size).map_err(|e| format!("Spawn failed: {e}"))?;
-        let slave = pair.slave;
-        let master = pair.master;
-        let mut command = CommandBuilder::new(&profile.command);
-        command.args(&profile.args);
-        if let Some(cwd) = profile.cwd.as_ref().filter(|v| !v.is_empty()) { command.cwd(cwd); }
-        if let Some(env) = profile.env.as_ref() { for (key, value) in env { command.env(key, value); } }
-        let mut child = slave.spawn_command(command).map_err(|e| format!("Could not start \"{}\": {e}", profile.command))?;
-        drop(slave);
-        let mut reader = master.try_clone_reader().map_err(|e| format!("Could not read PTY: {e}"))?;
-        let writer = master.take_writer().map_err(|e| format!("Could not write PTY: {e}"))?;
+        let gate = Arc::new(FlowGate::new(FLOW_LIMIT));
+        let pump = Arc::new(Pump { m: Mutex::new(Pending { buf: Vec::new(), eof: false }), cv: Condvar::new() });
+        let exit = Arc::new(ExitSlot { code: Mutex::new(None), cv: Condvar::new(), killed: AtomicBool::new(false) });
+        let master = Arc::new(Mutex::new(Some(pair.master)));
         let killer = child.clone_killer();
-        let id = format!("pty-{}", self.next.fetch_add(1, Ordering::Relaxed));
-        let session = Arc::new(PtySession {
-            flow: Mutex::new(Flow { unacked: 0, closed: false }), cv: Condvar::new(),
-            writer: Mutex::new(Some(writer)), master: Mutex::new(Some(master)), killer: Mutex::new(Some(killer)),
-            reader: Mutex::new(None), size: Mutex::new((size.cols, size.rows)), on_data, on_exit,
-            exited: AtomicBool::new(false), kill_requested: AtomicBool::new(false),
-        });
-        let thread_session = session.clone();
-        let handle = std::thread::Builder::new().name(format!("kekenik-pty-{id}")).spawn(move || {
-            let mut buffer = [0u8; READ_BUFFER];
-            loop {
-                {
-                    let mut flow = match thread_session.flow.lock() { Ok(v) => v, Err(_) => break };
-                    while flow.unacked > FLOW_LIMIT && !flow.closed {
-                        flow = match thread_session.cv.wait(flow) { Ok(v) => v, Err(_) => return };
-                    }
-                    if flow.closed { break; }
-                }
-                match reader.read(&mut buffer) {
-                    Ok(0) => break,
-                    Ok(n) => {
-                        {
-                            let mut flow = match thread_session.flow.lock() { Ok(v) => v, Err(_) => break };
-                            if flow.closed { break; }
-                            flow.unacked = flow.unacked.saturating_add(n);
+
+        let spawn_thread = |name: &str, f: Box<dyn FnOnce() + Send>| thread::Builder::new().name(name.to_string()).spawn(f).map_err(|e| format!("Spawn failed: {e}"));
+        let started = (|| -> Result<Sender<Vec<u8>>, String> {
+            let (g, p) = (gate.clone(), pump.clone());
+            spawn_thread("pty-read", Box::new(move || reader_loop(reader, g, p)))?;
+            let (p, s, e) = (pump.clone(), sink.clone(), exit.clone());
+            spawn_thread("pty-pump", Box::new(move || pump_loop(p, s, e)))?;
+            let (e, m) = (exit.clone(), master.clone());
+            spawn_thread(
+                "pty-wait",
+                Box::new(move || {
+                    let code = child.wait().ok().map(|s| s.exit_code() as i32);
+                    e.set(code);
+                    lock(&m).take();
+                }),
+            )?;
+            let (tx, rx) = mpsc::channel::<Vec<u8>>();
+            spawn_thread(
+                "pty-write",
+                Box::new(move || {
+                    while let Ok(data) = rx.recv() {
+                        if writer.write_all(&data).is_err() {
+                            break;
                         }
-                        (thread_session.on_data)(buffer[..n].to_vec());
+                        let _ = writer.flush();
                     }
-                    Err(_) => break,
+                }),
+            )?;
+            Ok(tx)
+        })();
+        let tx = match started {
+            Ok(tx) => tx,
+            Err(e) => {
+                gate.close();
+                if let Some(pid) = pid {
+                    kill_tree(pid);
                 }
+                return Err(e);
             }
-            let status = child.wait().ok();
-            let code = if thread_session.kill_requested.load(Ordering::SeqCst) { None } else { status.map(|s| s.exit_code() as i32) };
-            thread_session.finish(code);
-        }).map_err(|e| format!("Could not start PTY reader: {e}"))?;
-        *session.reader.lock().map_err(|_| "PTY reader lock failed")? = Some(handle);
-        self.sessions.lock().map_err(|_| "PTY registry lock failed")?.insert(id.clone(), session);
-        Ok(id)
+        };
+
+        Ok(Pty { writer: Mutex::new(Some(tx)), master, killer: Mutex::new(killer), gate, exit, pid, size: Mutex::new((cols, rows)) })
     }
 
-    pub fn write(&self, id: &str, bytes: &[u8]) -> Result<(), String> { self.session(id)?.write(bytes) }
-    pub fn resize(&self, id: &str, cols: u16, rows: u16) -> Result<(), String> { self.session(id)?.resize(cols, rows) }
-    pub fn ack(&self, id: &str, n: usize) -> Result<(), String> { self.session(id)?.ack(n); Ok(()) }
-    pub fn cwd(&self, id: &str) -> Result<Option<String>, String> { self.session(id)?; Ok(None) }
-    pub fn kill(&self, id: &str) -> Result<(), String> {
-        let session = self.session(id)?;
-        session.kill();
-        if let Ok(mut sessions) = self.sessions.lock() { sessions.remove(id); }
-        Ok(())
+    /// Queues bytes for the shell (never blocks). Ctrl+C bypasses flow control because only *reading* is gated.
+    pub fn write(&self, data: Vec<u8>) -> bool {
+        match lock(&self.writer).as_ref() {
+            Some(tx) => tx.send(data).is_ok(),
+            None => false,
+        }
+    }
+
+    pub fn resize(&self, cols: u16, rows: u16) {
+        let (cols, rows) = (cols.max(1), rows.max(1));
+        let mut size = lock(&self.size);
+        if *size == (cols, rows) {
+            return;
+        }
+        if let Some(master) = lock(&self.master).as_ref() {
+            if master.resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 }).is_ok() {
+                *size = (cols, rows);
+            }
+        }
+    }
+
+    pub fn ack(&self, bytes: u64) {
+        self.gate.ack(bytes);
+    }
+
+    pub fn unacked(&self) -> u64 {
+        self.gate.unacked()
+    }
+
+    /// Terminates the process tree. The exit event follows asynchronously.
+    pub fn kill(&self) {
+        self.exit.killed.store(true, Ordering::SeqCst);
+        if let Some(pid) = self.pid {
+            kill_tree(pid);
+        }
+        let _ = lock(&self.killer).kill();
+        self.gate.close();
+        lock(&self.writer).take();
+    }
+
+    pub fn pid(&self) -> Option<u32> {
+        self.pid
+    }
+}
+
+#[derive(Default)]
+pub struct PtyManager {
+    map: Mutex<HashMap<String, Arc<Pty>>>,
+    next: AtomicU64,
+}
+
+impl PtyManager {
+    pub fn new_id(&self) -> String {
+        format!("pty-{}", self.next.fetch_add(1, Ordering::SeqCst) + 1)
+    }
+    pub fn insert(&self, id: String, pty: Arc<Pty>) {
+        lock(&self.map).insert(id, pty);
+    }
+    pub fn get(&self, id: &str) -> Option<Arc<Pty>> {
+        lock(&self.map).get(id).cloned()
+    }
+    pub fn remove(&self, id: &str) -> Option<Arc<Pty>> {
+        lock(&self.map).remove(id)
     }
     pub fn kill_all(&self) {
-        let sessions: Vec<Arc<PtySession>> = self.sessions.lock().map(|s| s.values().cloned().collect()).unwrap_or_default();
-        for session in sessions { session.kill(); }
+        let all: Vec<Arc<Pty>> = lock(&self.map).drain().map(|(_, p)| p).collect();
+        for p in all {
+            p.kill();
+        }
     }
-}
-impl Drop for PtyManager { fn drop(&mut self) { self.kill_all(); } }
-
-fn write_integration(directory: &Path) -> Result<(), String> {
-    std::fs::create_dir_all(directory).map_err(|e| format!("Could not create shell integration directory: {e}"))?;
-    let files = [
-        ("kekenik.ps1", include_str!("../../../resources/shell-integration/kekenik.ps1")),
-        ("kekenik.bash", include_str!("../../../resources/shell-integration/kekenik.bash")),
-        ("kekenik-cmd.txt", include_str!("../../../resources/shell-integration/kekenik-cmd.txt")),
-    ];
-    for (name, contents) in files { std::fs::write(directory.join(name), contents).map_err(|e| format!("Could not write {name}: {e}"))?; }
-    let bash = directory.join("kekenik.bash").to_string_lossy().replace('\'', "'\"'\"'");
-    let wrapper = format!("# Kekenik portable bash wrapper\nif [ -f \"$HOME/.bashrc\" ]; then . \"$HOME/.bashrc\"; fi\n. '{bash}'\n");
-    std::fs::write(directory.join("bash-rc.sh"), wrapper).map_err(|e| format!("Could not write bash wrapper: {e}"))
-}
-
-fn prepare_profile(mut profile: ProfileDef, opts: &SpawnOptions, integration: &ShellIntegration) -> Result<ProfileDef, String> {
-    if opts.cwd.is_some() { profile.cwd = opts.cwd.clone(); }
-    let env = profile.env.get_or_insert_with(HashMap::new);
-    for (key, value) in [("TERM", "xterm-256color"), ("COLORTERM", "truecolor"), ("TERM_PROGRAM", "Kekenik"), ("LANG", "C.UTF-8")] { env.insert(key.into(), value.into()); }
-    if let Some(extra) = opts.env.as_ref() { for (key, value) in extra { env.insert(key.clone(), value.clone()); } }
-    match profile.kind.as_str() {
-        "pwsh" | "powershell" if integration.enabled => {
-            write_integration(&integration.directory)?;
-            let script = integration.directory.join("kekenik.ps1").to_string_lossy().replace('\'', "''");
-            profile.args.extend(["-NoExit".into(), "-Command".into(), format!(". '{script}'")]);
-        }
-        "gitbash" => {
-            env.insert("CHERE_INVOKING".into(), "1".into());
-            if integration.enabled {
-                write_integration(&integration.directory)?;
-                profile.args.extend(["--rcfile".into(), integration.directory.join("bash-rc.sh").to_string_lossy().into_owned()]);
-            }
-        }
-        "cmd" if integration.enabled => {
-            write_integration(&integration.directory)?;
-            let line = include_str!("../../../resources/shell-integration/kekenik-cmd.txt").lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).last().unwrap_or("PROMPT=$P$G");
-            let prompt = line.strip_prefix("PROMPT=").unwrap_or(line);
-            profile.args = vec!["/K".into(), format!("PROMPT={prompt}")];
-        }
-        "wsl" => {
-            if let Some(cwd) = profile.cwd.as_ref().filter(|v| !v.is_empty()) { profile.args.extend(["--cd".into(), cwd.clone()]); }
-        }
-        _ => {}
+    pub fn len(&self) -> usize {
+        lock(&self.map).len()
     }
-    Ok(profile)
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn inline_profile_is_preferred() {
-        let manager = ProfileManager::new();
-        let inline = ProfileDef { id: "inline".into(), name: "Inline".into(), kind: "custom".into(), command: "missing".into(), args: vec![], cwd: None, env: None, icon: None, color: None, detected: false, accent: None, theme_id: None, font_size: None, hidden: None };
-        let opts = SpawnOptions { profile_id: "does-not-exist".into(), cwd: None, cols: 80, rows: 24, env: None, profile: Some(inline) };
-        assert_eq!(manager.resolve(&opts).unwrap().id, "inline");
+    use std::sync::mpsc::channel;
+
+    #[test]
+    fn flow_gate_blocks_until_acked() {
+        let gate = Arc::new(FlowGate::new(10));
+        gate.add(11);
+        let g2 = gate.clone();
+        let (tx, rx) = channel();
+        let t = thread::spawn(move || {
+            let ready = g2.wait_ready();
+            tx.send(ready).unwrap();
+        });
+        assert!(rx.recv_timeout(Duration::from_millis(150)).is_err(), "must block while un-acked > limit");
+        gate.ack(5);
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)), Ok(true));
+        t.join().unwrap();
+        assert_eq!(gate.unacked(), 6);
+        gate.close();
+        assert!(!gate.wait_ready());
+    }
+
+    #[cfg(unix)]
+    fn collect(spec: SpawnSpec) -> (Vec<u8>, Option<i32>) {
+        let (tx, rx) = channel::<PtyEvent>();
+        let tx = Mutex::new(tx);
+        let sink: Sink = Arc::new(move |ev| {
+            let _ = lock(&tx).send(ev);
+        });
+        let pty = Pty::spawn(&spec, sink).expect("spawn");
+        let mut data = Vec::new();
+        loop {
+            match rx.recv_timeout(Duration::from_secs(10)).expect("pty event") {
+                PtyEvent::Data(d) => {
+                    pty.ack(d.len() as u64);
+                    data.extend(d);
+                }
+                PtyEvent::Exit(code) => return (data, code),
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn runs_a_command_and_reports_exit() {
+        let (data, code) = collect(SpawnSpec {
+            program: "sh".into(),
+            args: vec!["-c".into(), "printf 'hello-%s' \"$TERM_PROGRAM\"; exit 3".into()],
+            cwd: None,
+            env: vec![("TERM_PROGRAM".into(), "Kekenik".into())],
+            cols: 80,
+            rows: 24,
+        });
+        assert!(String::from_utf8_lossy(&data).contains("hello-Kekenik"));
+        assert_eq!(code, Some(3));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn flood_with_flow_control_delivers_everything() {
+        let (data, code) = collect(SpawnSpec {
+            program: "sh".into(),
+            args: vec!["-c".into(), "i=0; while [ $i -lt 4000 ]; do echo line-$i-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx; i=$((i+1)); done".into()],
+            cwd: None,
+            env: vec![],
+            cols: 80,
+            rows: 24,
+        });
+        let text = String::from_utf8_lossy(&data);
+        assert!(text.contains("line-0-") && text.contains("line-3999-"));
+        assert_eq!(code, Some(0));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn kill_reports_none_and_missing_program_errors() {
+        let (tx, rx) = channel::<PtyEvent>();
+        let tx = Mutex::new(tx);
+        let sink: Sink = Arc::new(move |ev| {
+            let _ = lock(&tx).send(ev);
+        });
+        let pty = Pty::spawn(&SpawnSpec { program: "sleep".into(), args: vec!["30".into()], cwd: None, env: vec![], cols: 80, rows: 24 }, sink).unwrap();
+        pty.resize(100, 30);
+        pty.kill();
+        loop {
+            if let PtyEvent::Exit(code) = rx.recv_timeout(Duration::from_secs(10)).expect("exit after kill") {
+                assert_eq!(code, None);
+                break;
+            }
+        }
+        let sink2: Sink = Arc::new(|_| {});
+        let err = Pty::spawn(&SpawnSpec { program: "definitely-not-a-program-xyz".into(), args: vec![], cwd: None, env: vec![], cols: 80, rows: 24 }, sink2).err().unwrap();
+        assert!(err.starts_with("Executable not found"));
     }
 }

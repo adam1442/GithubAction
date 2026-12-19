@@ -6,6 +6,7 @@ import { Icon } from './icons';
 import { useStore } from './hooks';
 import { LogoMark } from './Logo';
 import { Modal } from './Modal';
+import { ExplorerHint } from './settings/ExplorerRow';
 import { Segmented, Stepper } from './settings/controls';
 import { closeTopPopover } from './settings/Popover';
 import { pickTheme, ThemeGrid } from './settings/ThemePicker';
@@ -39,6 +40,7 @@ export function Onboarding() {
               options={[{ value: 'full', label: 'Full' }, { value: 'balanced', label: 'Balanced' }, { value: 'minimal', label: 'Minimal' }, { value: 'auto', label: 'Auto' }]} />
           </section>
         </div>
+        <ExplorerHint />
         <footer class="ob-foot">
           <span class="foot-hint">Tip: <kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>P</kbd> opens the command palette.</span>
           <span class="foot-spacer" />

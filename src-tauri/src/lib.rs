@@ -1,169 +1,242 @@
 mod commands;
+mod lowmem;
+mod native;
 mod state;
 
-use commands::{git, profiles, pty, storage, system, window};
-use kekenik_core::args;
-use kekenik_core::explorer;
-use state::AppState;
-use std::path::{Path, PathBuf};
-use tauri::{Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+use kekenik_core::args::{self, OpenRequest};
+use kekenik_core::storage;
+use state::{lock, AppState, Shared, WindowState};
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::time::Duration;
+use tauri::{Emitter, Manager, PhysicalPosition, PhysicalSize, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
-#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct WindowState { width: u32, height: u32, x: Option<i32>, y: Option<i32>, maximized: bool, monitor: Option<String> }
+const WINDOW_STATE_KEY: &str = "window-state";
 
-fn save_window_state(window: &WebviewWindow) {
-    let Ok(size) = window.outer_size() else { return; };
-    let position = window.outer_position().ok();
-    let maximized = window.is_maximized().unwrap_or(false);
-    let monitor = window.current_monitor().ok().flatten().and_then(|m| m.name());
-    let value = WindowState { width: size.width, height: size.height, x: position.as_ref().map(|p| p.x), y: position.as_ref().map(|p| p.y), maximized, monitor };
-    if let Ok(state) = window.app_handle().try_state::<AppState>() {
-        if let Ok(raw) = serde_json::to_string(&value) { let _ = kekenik_core::storage::save(&state.data_dir, "window-state", &raw); }
+fn data_dir() -> Result<storage::DataDir, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe_dir = exe.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from("."));
+    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    storage::resolve(&exe_dir, local).map_err(|e| e.to_string())
+}
+
+fn save_window_state(state: &Shared) {
+    let snapshot = *lock(&state.bounds);
+    if let Some(ws) = snapshot {
+        if let Ok(json) = serde_json::to_string(&ws) {
+            let _ = storage::save(&state.data.path, WINDOW_STATE_KEY, &json);
+        }
     }
 }
-fn restore_window_state(window: &WebviewWindow) {
-    let Ok(state) = window.app_handle().try_state::<AppState>() else { return; };
-    let Ok(Some(raw)) = kekenik_core::storage::load(&state.data_dir, "window-state") else { return; };
-    let Ok(saved) = serde_json::from_str::<WindowState>(&raw) else { return; };
-    if saved.width >= 480 && saved.height >= 300 { let _ = window.set_size(tauri::PhysicalSize::new(saved.width, saved.height)); }
-    if let (Some(x), Some(y)) = (saved.x, saved.y) { let _ = window.set_position(tauri::PhysicalPosition::new(x, y)); }
-    if saved.maximized { let _ = window.maximize(); }
+
+fn load_window_state(state: &Shared) -> Option<WindowState> {
+    let text = storage::load(&state.data.path, WINDOW_STATE_KEY).ok().flatten()?;
+    serde_json::from_str(&text).ok()
 }
 
-fn writable_dir(path: &Path) -> bool {
-    if std::fs::create_dir_all(path).is_err() { return false; }
-    let probe = path.join(format!(".write-test-{}", std::process::id()));
-    std::fs::write(&probe, b"ok").is_ok() && { let _ = std::fs::remove_file(probe); true }
-}
-fn portable_data_dir() -> PathBuf {
-    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("Kekenik Terminal.exe"));
-    let folder = exe.parent().unwrap_or_else(|| Path::new("."));
-    let portable = folder.join("KekenikData");
-    if writable_dir(&portable) { return portable; }
-    let fallback = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("KekenikTerminal");
-    let _ = std::fs::create_dir_all(&fallback);
-    fallback
+/// A saved position is only reused when it still lands on a connected monitor.
+fn visible_on_a_monitor(app: &tauri::AppHandle, ws: &WindowState) -> bool {
+    let Ok(monitors) = app.available_monitors() else { return true };
+    if monitors.is_empty() {
+        return true;
+    }
+    monitors.iter().any(|m| {
+        let (p, s) = (m.position(), m.size());
+        let (cx, cy) = (ws.x + 80, ws.y + 20);
+        cx >= p.x && cy >= p.y && cx < p.x + s.width as i32 && cy < p.y + s.height as i32
+    })
 }
 
-#[cfg(windows)]
-fn message_box(title: &str, text: &str, yes_no: bool) -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, IDYES, MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_YESNO};
-    let title: Vec<u16> = title.encode_utf16().chain(Some(0)).collect();
-    let text: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
-    let flags = if yes_no { MB_YESNO | MB_ICONWARNING } else { MB_OK | MB_ICONERROR };
-    unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), flags) == IDYES || !yes_no }
-}
-#[cfg(windows)]
-fn ensure_webview() -> Result<(), String> {
-    if tauri::webview_version().is_ok() { return Ok(()); }
-    let message = "Microsoft Edge WebView2 Runtime is required. Install the Evergreen Bootstrapper from https://developer.microsoft.com/microsoft-edge/webview2/ and restart Kekenik Terminal.";
-    message_box("WebView2 required", message, false);
-    Err(message.into())
-}
-#[cfg(not(windows))] fn ensure_webview() -> Result<(), String> { Ok(()) }
-#[cfg(not(windows))] fn message_box(_title: &str, _text: &str, _yes_no: bool) -> bool { true }
+fn create_main_window(app: &tauri::AppHandle, state: &Shared, open: &OpenRequest) -> tauri::Result<()> {
+    let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+        .title("Kekenik Terminal")
+        .inner_size(1100.0, 700.0)
+        .min_inner_size(480.0, 300.0)
+        .center()
+        .decorations(false)
+        .transparent(true)
+        .shadow(true)
+        .resizable(true)
+        .visible(false)
+        // fully transparent: the page paints its own (theme) background, which keeps Window opacity / Acrylic possible.
+        // The window itself stays hidden until the first paint, so no white flash can be seen.
+        .background_color(tauri::window::Color(0, 0, 0, 0))
+        // WebView2 cache, cookies and local storage live next to the exe, never in %LOCALAPPDATA%
+        .data_directory(state.data.path.join("WebView2"))
+        .build()?;
 
-fn confirm_close() -> bool {
-    message_box("Close Kekenik Terminal?", "A shell is still running. Close the window and terminate its processes?", true)
+    if let Some(ws) = load_window_state(state) {
+        if visible_on_a_monitor(app, &ws) && ws.width >= 480 && ws.height >= 300 {
+            let _ = window.set_size(PhysicalSize::new(ws.width, ws.height));
+            let _ = window.set_position(PhysicalPosition::new(ws.x, ws.y));
+        }
+        *lock(&state.bounds) = Some(WindowState { maximized: false, ..ws });
+        if ws.maximized {
+            let _ = window.maximize();
+        }
+    }
+    if open.maximized {
+        let _ = window.maximize();
+    }
+    state.maximized.store(window.is_maximized().unwrap_or(false), Ordering::SeqCst);
+
+    // Safety net: if the frontend never reports `app_ready` (crash during startup) the user still gets a window.
+    let (handle, st) = (app.clone(), state.clone());
+    let _ = std::thread::Builder::new().name("show-fallback".into()).spawn(move || {
+        std::thread::sleep(Duration::from_secs(10));
+        if !st.shown.swap(true, Ordering::SeqCst) {
+            if let Some(w) = handle.get_webview_window("main") {
+                let _ = w.show();
+            }
+        }
+    });
+    Ok(())
 }
-fn visibility(window: &WebviewWindow, visible: bool) {
-    let _ = window.eval(if visible { "window.onVisibilityChange?.(true)" } else { "window.onVisibilityChange?.(false)" });
-    let _ = window.emit("window-visibility", visible);
+
+fn notify_visibility(window: &tauri::Window, visible: bool) {
+    if let Some(w) = window.app_handle().get_webview_window("main") {
+        let _ = w.eval(format!("window.onVisibilityChange && window.onVisibilityChange({visible})"));
+        lowmem::set_low(&w, !visible);
+    }
+}
+
+fn on_window_event(window: &tauri::Window, event: &WindowEvent, state: &Shared) {
+    match event {
+        WindowEvent::Resized(_) | WindowEvent::Moved(_) | WindowEvent::Focused(_) => {
+            let minimized = window.is_minimized().unwrap_or(false);
+            let maximized = window.is_maximized().unwrap_or(false);
+            if state.hidden.swap(minimized, Ordering::SeqCst) != minimized {
+                notify_visibility(window, !minimized);
+            }
+            if state.maximized.swap(maximized, Ordering::SeqCst) != maximized {
+                let _ = window.emit("maximize-change", maximized);
+            }
+            if minimized {
+                return;
+            }
+            let mut bounds = lock(&state.bounds);
+            if maximized {
+                if let Some(b) = bounds.as_mut() {
+                    b.maximized = true;
+                } else if let (Ok(pos), Ok(size)) = (window.outer_position(), window.inner_size()) {
+                    *bounds = Some(WindowState { x: pos.x, y: pos.y, width: size.width, height: size.height, maximized: true });
+                }
+            } else if let (Ok(pos), Ok(size)) = (window.outer_position(), window.inner_size()) {
+                *bounds = Some(WindowState { x: pos.x, y: pos.y, width: size.width, height: size.height, maximized: false });
+            }
+        }
+        WindowEvent::CloseRequested { .. } => {
+            save_window_state(state);
+            state.ptys.kill_all();
+        }
+        _ => {}
+    }
 }
 
 pub fn run() {
-    if let Err(error) = try_run() { eprintln!("Kekenik Terminal: {error}"); }
-}
-fn try_run() -> Result<(), String> {
-    ensure_webview()?;
-    let launch = args::parse_args(std::env::args())?;
-    let launch_maximized = launch.maximized;
-    let data_dir = portable_data_dir();
-    let app_state = AppState::new(data_dir);
-    if launch.cwd.is_some() || launch.profile.is_some() {
-        app_state.queue_open(args::request_from_launch(&launch, ""));
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let open = args::parse(&argv);
+
+    #[cfg(windows)]
+    {
+        if let Err(err) = tauri::webview_version() {
+            native::webview2_missing(&err.to_string());
+            return;
+        }
     }
-    tauri::Builder::default()
-        // This must remain the first plugin: it forwards a second launch before any window work.
-        .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
-            let parsed = args::parse_args(argv).unwrap_or_default();
-            let request = args::request_from_launch(&parsed, &cwd);
-            if let Some(state) = app.try_state::<AppState>() { state.queue_open(request.clone()); }
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.unminimize(); let _ = window.show(); let _ = window.set_focus();
+
+    let data = match data_dir() {
+        Ok(d) => d,
+        Err(err) => {
+            native::fatal(&format!("Kekenik Terminal could not find a writable folder for its data.\n\n{err}\n\nMove the app folder to a location you can write to."));
+            return;
+        }
+    };
+    let state: Shared = Arc::new(AppState::new(data, open.wants_tab().then(|| open.clone())));
+    let setup_state = state.clone();
+
+    let app = tauri::Builder::default()
+        // must be the first plugin: a second launch forwards its arguments here and exits
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            let request = args::parse(argv.get(1..).unwrap_or(&[]));
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.show();
+                let _ = w.set_focus();
+                if request.maximized {
+                    let _ = w.maximize();
+                }
             }
-            let _ = app.emit("open-request", request);
+            if request.wants_tab() {
+                let _ = app.emit("open-request", request);
+            }
         }))
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_opener::init())
-        .manage(app_state)
+        .manage(state.clone())
         .invoke_handler(tauri::generate_handler![
-            pty::pty_spawn, pty::pty_write, pty::pty_ack, pty::pty_resize, pty::pty_kill, pty::pty_cwd,
-            profiles::list_profiles, profiles::refresh_profiles,
-            storage::storage_load, storage::storage_save,
-            git::git_status, git::git_branches, git::git_log, git::git_diff, git::git_stage, git::git_unstage,
-            git::git_commit, git::git_checkout, git::git_show,
-            window::window_minimize, window::window_toggle_maximize, window::window_close, window::window_is_maximized,
-            window::window_set_always_on_top, window::window_start_dragging, window::app_ready,
-            window::set_window_effect, window::window_opacity,
-            system::app_version, system::data_dir, system::open_requests_take,
-            system::explorer_status, system::explorer_set, system::explorer_path,
+            commands::pty::pty_spawn,
+            commands::pty::pty_write,
+            commands::pty::pty_resize,
+            commands::pty::pty_ack,
+            commands::pty::pty_kill,
+            commands::pty::pty_cwd,
+            commands::profiles::list_profiles,
+            commands::profiles::refresh_profiles,
+            commands::git::git_status,
+            commands::git::git_branches,
+            commands::git::git_log,
+            commands::git::git_diff,
+            commands::git::git_show,
+            commands::git::git_stage,
+            commands::git::git_unstage,
+            commands::git::git_commit,
+            commands::git::git_checkout,
+            commands::storage::storage_load,
+            commands::storage::storage_save,
+            commands::system::open_external,
+            commands::system::paths_are_dirs,
+            commands::system::app_version,
+            commands::system::data_dir,
+            commands::system::exe_path,
+            commands::system::explorer_status,
+            commands::system::explorer_set,
+            commands::system::take_initial_open_request,
+            commands::system::clipboard_read,
+            commands::system::clipboard_write,
+            commands::window::win_minimize,
+            commands::window::win_toggle_maximize,
+            commands::window::win_close,
+            commands::window::win_start_dragging,
+            commands::window::win_is_maximized,
+            commands::window::win_set_always_on_top,
+            commands::window::app_ready,
+            commands::window::set_window_effect,
         ])
         .setup(move |app| {
-            let (data_dir, repair) = {
-                let state = app.state::<AppState>();
-                let settings = state.native_settings();
-                (state.data_dir.clone(), settings.explorer_integration && settings.explorer_auto_repair)
-            };
-            if repair { let _ = explorer::repair(&explorer::current_exe()); }
-            let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-                .title("Kekenik Terminal")
-                .inner_size(1100.0, 700.0)
-                .min_inner_size(480.0, 300.0)
-                .center()
-                .decorations(false)
-                .transparent(true)
-                .shadow(true)
-                .visible(false)
-                .background_color(tauri::window::Color::rgb(9, 11, 24))
-                .data_directory(data_dir.join("WebView2"));
-            let window = builder.build()?;
-            restore_window_state(&window);
-            if launch_maximized { let _ = window.maximize(); }
+            #[cfg(windows)]
+            {
+                if storage::setting_bool(&setup_state.data.path, "explorerAutoRepair", true) {
+                    // the portable folder may have been moved: silently re-point the Explorer entries at this exe
+                    if let Ok(exe) = std::env::current_exe() {
+                        let _ = kekenik_core::explorer::registry::repair_if_moved(&exe.to_string_lossy());
+                    }
+                }
+            }
+            create_main_window(app.handle(), &setup_state, &open)?;
             Ok(())
         })
         .on_window_event(|window, event| {
-            match event {
-                WindowEvent::Focused(visible) => visibility(window, *visible),
-                WindowEvent::Resized(size) => {
-                    save_window_state(window);
-                    if size.width == 0 || size.height == 0 { visibility(window, false); }
-                    let maximized = window.is_maximized().unwrap_or(false);
-                    if let Some(state) = window.app_handle().try_state::<AppState>() {
-                        if state.maximized.swap(maximized, std::sync::atomic::Ordering::SeqCst) != maximized { let _ = window.emit("maximize-change", maximized); }
-                    }
-                }
-                WindowEvent::Moved(_) => save_window_state(window),
-                WindowEvent::CloseRequested { api } => {
-                    save_window_state(window);
-                    if let Some(state) = window.app_handle().try_state::<AppState>() {
-                        if state.confirm_close() && state.ptys.has_running() && !confirm_close() { api.prevent_close(); }
-                    }
-                }
-                WindowEvent::Destroyed => {
-                    save_window_state(window);
-                    if let Some(state) = window.app_handle().try_state::<AppState>() { state.ptys.kill_all(); }
-                }
-                _ => {}
-            }
+            let state = window.state::<Shared>();
+            on_window_event(window, event, state.inner());
         })
         .build(tauri::generate_context!())
-        .map_err(|e| e.to_string())?
-        .run(|app, event| {
-            if matches!(event, tauri::RunEvent::Exit) {
-                if let Some(state) = app.try_state::<AppState>() { state.ptys.kill_all(); }
-            }
-        });
-    Ok(())
+        .expect("failed to build the Kekenik Terminal application");
+
+    app.run(|handle, event| {
+        if let RunEvent::Exit = event {
+            handle.state::<Shared>().ptys.kill_all();
+        }
+    });
 }

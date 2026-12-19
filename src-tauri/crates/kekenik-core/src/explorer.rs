@@ -1,94 +1,170 @@
-use std::path::{Path, PathBuf};
+//! "Open Kekenik Terminal here" Explorer entries. HKCU only (no admin). String builders are pure and tested;
+//! the registry code is `cfg(windows)`.
 
-pub const MENU_NAME: &str = "Open Kekenik Terminal here";
+pub const MENU_LABEL: &str = "Open Kekenik Terminal here";
 pub const KEY_NAME: &str = "KekenikTerminal";
+/// Parents under `HKCU`: folder background, folder, drive root.
+pub const SHELL_PARENTS: [&str; 3] = [
+    r"Software\Classes\Directory\Background\shell",
+    r"Software\Classes\Directory\shell",
+    r"Software\Classes\Drive\shell",
+];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ExplorerEntry { pub key: String, pub command: String, pub icon: String }
-
-pub fn quote_exe(exe: &Path) -> String { format!("\"{}\"", exe.to_string_lossy()) }
-pub fn command(exe: &Path) -> String { format!("{} --cwd \"%V\"", quote_exe(exe)) }
-
-/// `%V` is supplied by Explorer; this helper also handles the Win10 drive-root quirk.
-pub fn normalize_v_path(value: &str) -> String {
-    let mut v = value.trim().trim_matches('"').to_string();
-    if v.ends_with('\\') && v.len() > 3 && v.as_bytes()[v.len() - 2] != b':' { v.pop(); }
-    v
+pub struct Entry {
+    /// Key path below HKCU.
+    pub key: String,
+    pub label: String,
+    pub icon: String,
+    pub command: String,
 }
 
-pub fn entries(exe: &Path) -> Vec<ExplorerEntry> {
-    [
-        r"Software\Classes\Directory\Background\shell\KekenikTerminal",
-        r"Software\Classes\Directory\shell\KekenikTerminal",
-        r"Software\Classes\Drive\shell\KekenikTerminal",
-    ].into_iter().map(|key| ExplorerEntry { key: key.into(), command: command(exe), icon: format!("{},0", quote_exe(exe)) }).collect()
+/// `"<exe>" --cwd "%V"`
+pub fn command_line(exe: &str) -> String {
+    format!("\"{}\" --cwd \"%V\"", exe)
 }
 
-#[cfg(windows)]
-pub fn set_enabled(exe: &Path, enabled: bool) -> Result<(), String> {
-    use winreg::enums::HKEY_CURRENT_USER;
-    use winreg::RegKey;
-    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-    for entry in entries(exe) {
-        if enabled {
-            let (key, _) = hkcu.create_subkey(&entry.key).map_err(|e| e.to_string())?;
-            key.set_value("", &MENU_NAME).map_err(|e| e.to_string())?;
-            key.set_value("Icon", &entry.icon).map_err(|e| e.to_string())?;
-            let (command_key, _) = key.create_subkey("command").map_err(|e| e.to_string())?;
-            command_key.set_value("", &entry.command).map_err(|e| e.to_string())?;
-        } else {
-            match hkcu.delete_key(&entry.key) { Ok(()) => {}, Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}, Err(e) => return Err(e.to_string()) }
-        }
+/// `"<exe>",0`
+pub fn icon_value(exe: &str) -> String {
+    format!("\"{}\",0", exe)
+}
+
+/// Strips the `\\?\` verbatim prefix `current_exe()` can return.
+pub fn normalize_exe(exe: &str) -> String {
+    exe.strip_prefix(r"\\?\").unwrap_or(exe).to_string()
+}
+
+pub fn entries(exe: &str) -> Vec<Entry> {
+    let exe = normalize_exe(exe);
+    SHELL_PARENTS
+        .iter()
+        .map(|parent| Entry {
+            key: format!(r"{}\{}", parent, KEY_NAME),
+            label: MENU_LABEL.to_string(),
+            icon: icon_value(&exe),
+            command: command_line(&exe),
+        })
+        .collect()
+}
+
+/// Extracts the executable from a registered command (`"C:\x\k.exe" --cwd "%V"` → `C:\x\k.exe`).
+pub fn exe_from_command(command: &str) -> Option<String> {
+    let c = command.trim();
+    if let Some(rest) = c.strip_prefix('"') {
+        return rest.find('"').map(|i| rest[..i].to_string());
     }
-    Ok(())
+    c.split_whitespace().next().map(|s| s.to_string())
+}
+
+/// True when the registered command does not point at `exe` (the portable folder was moved).
+pub fn needs_repair(current_command: &str, exe: &str) -> bool {
+    match exe_from_command(current_command) {
+        Some(_) => !current_command.trim().eq_ignore_ascii_case(&command_line(&normalize_exe(exe))),
+        None => true,
+    }
 }
 
 #[cfg(windows)]
-pub fn status() -> Result<bool, String> {
+pub mod registry {
+    use super::*;
+    use std::io;
     use winreg::enums::HKEY_CURRENT_USER;
     use winreg::RegKey;
-    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-    for entry in entries(Path::new("Kekenik Terminal.exe")) {
-        if let Ok(key) = hkcu.open_subkey(format!("{}\\command", entry.key)) {
-            let _: String = key.get_value("").map_err(|e| e.to_string())?;
+
+    fn command_key(key: &str) -> String {
+        format!(r"{}\command", key)
+    }
+
+    /// Registered command of the first entry, if any.
+    pub fn registered_command() -> Option<String> {
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        SHELL_PARENTS.iter().find_map(|parent| {
+            let key = format!(r"{}\{}", parent, KEY_NAME);
+            hkcu.open_subkey(command_key(&key)).ok().and_then(|k| k.get_value::<String, _>("").ok())
+        })
+    }
+
+    pub fn is_enabled() -> bool {
+        registered_command().is_some()
+    }
+
+    pub fn enable(exe: &str) -> io::Result<()> {
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        for e in entries(exe) {
+            let (key, _) = hkcu.create_subkey(&e.key)?;
+            key.set_value("", &e.label)?;
+            key.set_value("Icon", &e.icon)?;
+            let (cmd, _) = hkcu.create_subkey(command_key(&e.key))?;
+            cmd.set_value("", &e.command)?;
+        }
+        Ok(())
+    }
+
+    pub fn disable() -> io::Result<()> {
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        for parent in SHELL_PARENTS.iter() {
+            match hkcu.delete_subkey_all(format!(r"{}\{}", parent, KEY_NAME)) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
+    /// Rewrites the entries when integration is enabled but any command points to a different exe. Returns true when it changed something.
+    pub fn repair_if_moved(exe: &str) -> io::Result<bool> {
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        let mut enabled = false;
+        let mut stale = false;
+        for e in entries(exe) {
+            match hkcu.open_subkey(command_key(&e.key)).and_then(|k| k.get_value::<String, _>("")) {
+                Ok(current) => {
+                    enabled = true;
+                    if needs_repair(&current, exe) {
+                        stale = true;
+                    }
+                }
+                Err(_) => stale = true,
+            }
+        }
+        if enabled && stale {
+            enable(exe)?;
             return Ok(true);
         }
+        Ok(false)
     }
-    Ok(false)
 }
-
-#[cfg(windows)]
-pub fn repair(exe: &Path) -> Result<(), String> {
-    if !status()? { return Ok(()); }
-    let expected = command(exe);
-    use winreg::enums::HKEY_CURRENT_USER;
-    use winreg::RegKey;
-    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-    for entry in entries(exe) {
-        if let Ok(key) = hkcu.open_subkey(format!("{}\\command", entry.key)) {
-            let current: String = key.get_value("").unwrap_or_default();
-            if current != expected { set_enabled(exe, true)?; return Ok(()); }
-        }
-    }
-    Ok(())
-}
-
-#[cfg(not(windows))]
-pub fn set_enabled(_exe: &Path, _enabled: bool) -> Result<(), String> { Err("Explorer integration is Windows only".into()) }
-#[cfg(not(windows))]
-pub fn status() -> Result<bool, String> { Ok(false) }
-#[cfg(not(windows))]
-pub fn repair(_exe: &Path) -> Result<(), String> { Ok(()) }
-
-pub fn current_exe() -> PathBuf { std::env::current_exe().unwrap_or_else(|_| PathBuf::from("Kekenik Terminal.exe")) }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
-    fn registry_commands_are_quoted() {
-        let e = entries(Path::new("C:\\Portable Apps\\Kekenik Terminal.exe"));
-        assert_eq!(e[0].command, "\"C:\\Portable Apps\\Kekenik Terminal.exe\" --cwd \"%V\"");
-        assert_eq!(normalize_v_path("\"C:\\\\\""), "C:\\");
+    fn builds_commands() {
+        let exe = r"C:\Apps\Kekenik Terminal\Kekenik Terminal.exe";
+        assert_eq!(command_line(exe), r#""C:\Apps\Kekenik Terminal\Kekenik Terminal.exe" --cwd "%V""#);
+        assert_eq!(icon_value(exe), r#""C:\Apps\Kekenik Terminal\Kekenik Terminal.exe",0"#);
+    }
+
+    #[test]
+    fn three_keys_under_hkcu_classes() {
+        let e = entries(r"\\?\D:\k\Kekenik Terminal.exe");
+        assert_eq!(e.len(), 3);
+        assert_eq!(e[0].key, r"Software\Classes\Directory\Background\shell\KekenikTerminal");
+        assert_eq!(e[1].key, r"Software\Classes\Directory\shell\KekenikTerminal");
+        assert_eq!(e[2].key, r"Software\Classes\Drive\shell\KekenikTerminal");
+        assert!(e.iter().all(|x| x.label == MENU_LABEL && !x.command.contains(r"\\?\")));
+    }
+
+    #[test]
+    fn extracts_exe_and_detects_moves() {
+        let old = command_line(r"C:\old\k.exe");
+        assert_eq!(exe_from_command(&old).as_deref(), Some(r"C:\old\k.exe"));
+        assert!(needs_repair(&old, r"D:\new\k.exe"));
+        assert!(!needs_repair(&old, r"c:\OLD\k.exe"));
+        assert!(!needs_repair(&command_line(r"C:\x\k.exe"), r"C:\x\k.exe"));
+        assert!(needs_repair("garbage", r"C:\x\k.exe"));
+        assert!(needs_repair("", r"C:\x\k.exe"));
     }
 }

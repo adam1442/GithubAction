@@ -112,6 +112,14 @@ export class WorkspaceController implements TabViewHost {
     const id = appStore.get().workspace.activeTabId;
     return this.views.get(id)?.focusedView() ?? null;
   }
+  /** The terminal of a pane id, whichever tab it lives in (used by file drops). */
+  viewOfLeaf(leafId: string): TerminalView | null {
+    for (const tv of this.views.values()) {
+      const v = tv.viewOf(leafId);
+      if (v) return v;
+    }
+    return null;
+  }
   focusActive(): void { this.views.get(appStore.get().workspace.activeTabId)?.focusFocused(); }
   snapshotScrollback(lines: number): Record<string, string> {
     const out: Record<string, string> = {};

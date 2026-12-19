@@ -1,10 +1,11 @@
-//! Kekenik's testable, Tauri-independent core.
+//! Kekenik Terminal core. No Tauri dependency: everything here is unit-testable on any OS.
 pub mod args;
 pub mod explorer;
 pub mod git;
+pub mod integration;
 pub mod profiles;
 pub mod pty;
+pub mod shell;
 pub mod storage;
-pub mod types;
-
-pub use types::*;
+pub mod winjob;
+pub mod winproc;

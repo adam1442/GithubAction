@@ -1,158 +1,229 @@
-use crate::types::{ProfileDef, SpawnOptions};
+//! Shell profile detection (PowerShell 7, Windows PowerShell, cmd, Git Bash, WSL distros).
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::path::PathBuf;
-#[cfg(windows)]
-use std::path::Path;
-use std::sync::Mutex;
+use std::env;
+use std::path::{Path, PathBuf};
 
-#[derive(Debug, Default)]
-pub struct ProfileManager { cache: Mutex<Option<Vec<ProfileDef>>> }
-
-impl ProfileManager {
-    pub fn new() -> Self { Self::default() }
-    pub fn list(&self) -> Result<Vec<ProfileDef>, String> {
-        let mut cache = self.cache.lock().map_err(|_| "Profile cache lock failed")?;
-        if cache.is_none() { *cache = Some(detect_profiles()); }
-        Ok(cache.clone().unwrap_or_default())
-    }
-    pub fn refresh(&self) -> Result<Vec<ProfileDef>, String> {
-        let profiles = detect_profiles();
-        *self.cache.lock().map_err(|_| "Profile cache lock failed")? = Some(profiles.clone());
-        Ok(profiles)
-    }
-    pub fn resolve(&self, opts: &SpawnOptions) -> Result<ProfileDef, String> {
-        if let Some(profile) = &opts.profile { return Ok(profile.clone()); }
-        self.list()?.into_iter().find(|p| p.id == opts.profile_id)
-            .ok_or_else(|| format!("Unknown profile: {}", opts.profile_id))
-    }
+/// Mirrors `ProfileDef` of `src/backend/types.ts` (UI-owned extras such as `accent` are ignored on input).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileDef {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env: Option<HashMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub detected: bool,
 }
 
-fn profile(id: &str, name: &str, kind: &str, command: PathBuf, args: Vec<String>) -> ProfileDef {
+fn def(id: &str, name: &str, kind: &str, command: &Path, args: &[&str], icon: &str, color: &str) -> ProfileDef {
     ProfileDef {
-        id: id.into(), name: name.into(), kind: kind.into(), command: command.to_string_lossy().into_owned(),
-        args, cwd: None, env: Some(HashMap::new()), icon: Some("terminal".into()), color: None,
-        detected: true, accent: None, theme_id: None, font_size: None, hidden: Some(false),
+        id: id.to_string(),
+        name: name.to_string(),
+        kind: kind.to_string(),
+        command: command.to_string_lossy().into_owned(),
+        args: args.iter().map(|s| s.to_string()).collect(),
+        cwd: None,
+        env: None,
+        icon: Some(icon.to_string()),
+        color: Some(color.to_string()),
+        detected: true,
     }
 }
 
-#[cfg(windows)]
-fn env_path(name: &str) -> Option<PathBuf> { std::env::var_os(name).map(PathBuf::from) }
-#[cfg(windows)]
-fn file(path: PathBuf) -> Option<PathBuf> { if path.is_file() { Some(path) } else { None } }
+/// `exists()` also follows reparse points; Store app-execution aliases (WindowsApps\pwsh.exe) only answer to `symlink_metadata`.
+fn present(p: &Path) -> bool {
+    p.exists() || p.symlink_metadata().is_ok()
+}
 
-#[cfg(windows)]
-fn on_path(name: &str) -> Option<PathBuf> {
-    let paths = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&paths) {
-        for suffix in [".exe", ".cmd", ".bat", ""] {
-            if let Some(path) = file(dir.join(format!("{name}{suffix}"))) { return Some(path); }
-        }
+fn env_dir(name: &str) -> Option<PathBuf> {
+    env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from)
+}
+
+fn find_in_path(file: &str) -> Option<PathBuf> {
+    let path = env::var_os("PATH")?;
+    env::split_paths(&path).map(|d| d.join(file)).find(|c| present(c))
+}
+
+fn find_pwsh() -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(pf) = env_dir("ProgramFiles") {
+        candidates.push(pf.join(r"PowerShell\7\pwsh.exe"));
     }
-    None
+    if let Some(p) = find_in_path("pwsh.exe") {
+        candidates.push(p);
+    }
+    if let Some(local) = env_dir("LOCALAPPDATA") {
+        candidates.push(local.join(r"Microsoft\WindowsApps\pwsh.exe"));
+    }
+    candidates.into_iter().find(|c| present(c))
 }
 
 #[cfg(windows)]
-fn no_window_command(command: &str, args: &[&str]) -> std::process::Command {
-    use std::os::windows::process::CommandExt;
-    let mut c = std::process::Command::new(command);
-    c.args(args);
-    c.creation_flags(0x08000000);
-    c
-}
-
-#[cfg(windows)]
-fn git_install_path() -> Option<PathBuf> {
+fn git_install_dir_from_registry() -> Option<PathBuf> {
     use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
     use winreg::RegKey;
-    for root in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
-        if let Ok(key) = RegKey::predef(root).open_subkey(r"SOFTWARE\GitForWindows") {
-            if let Ok(path) = key.get_value::<String, _>("InstallPath") {
-                let bash = PathBuf::from(path).join("bin").join("bash.exe");
-                if bash.is_file() { return Some(bash); }
-            }
-        }
-    }
+    [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER].iter().find_map(|root| {
+        RegKey::predef(*root)
+            .open_subkey(r"SOFTWARE\GitForWindows")
+            .ok()
+            .and_then(|k| k.get_value::<String, _>("InstallPath").ok())
+            .map(PathBuf::from)
+    })
+}
+
+#[cfg(not(windows))]
+fn git_install_dir_from_registry() -> Option<PathBuf> {
     None
 }
 
-#[cfg(windows)]
-fn git_bash() -> Option<PathBuf> {
-    if let Some(path) = git_install_path() { return Some(path); }
-    if let Ok(output) = no_window_command("where", &["git"]).output() {
-        let text = String::from_utf8_lossy(&output.stdout);
-        if let Some(git) = text.lines().next().map(str::trim).filter(|s| !s.is_empty()) {
-            let git = PathBuf::from(git);
-            if let Some(bin) = git.parent().and_then(Path::parent) {
-                let bash = bin.join("bin").join("bash.exe");
-                if bash.is_file() { return Some(bash); }
-            }
+fn find_git_bash() -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(dir) = git_install_dir_from_registry() {
+        candidates.push(dir.join(r"bin\bash.exe"));
+    }
+    for var in ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"] {
+        if let Some(pf) = env_dir(var) {
+            candidates.push(pf.join(r"Git\bin\bash.exe"));
         }
     }
-    for root in [env_path("ProgramFiles"), env_path("ProgramFiles(x86)")].into_iter().flatten() {
-        if let Some(path) = file(root.join("Git").join("bin").join("bash.exe")) { return Some(path); }
+    if let Some(local) = env_dir("LOCALAPPDATA") {
+        candidates.push(local.join(r"Programs\Git\bin\bash.exe"));
     }
-    on_path("bash")
+    // `where git` equivalent: <root>\cmd\git.exe → <root>\bin\bash.exe
+    if let Some(git) = find_in_path("git.exe") {
+        if let Some(root) = git.parent().and_then(|p| p.parent()) {
+            candidates.push(root.join(r"bin\bash.exe"));
+        }
+    }
+    candidates.into_iter().find(|c| c.is_file())
 }
 
-#[cfg(windows)]
-fn decode_wsl_output(bytes: &[u8]) -> String {
-    let text = if bytes.contains(&0) {
-        let units: Vec<u16> = bytes.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
+/// `wsl.exe -l -q` prints UTF-16LE (BOM, NULs, blank lines). Plain UTF-8 (WSL_UTF8=1) is accepted too.
+/// Names containing whitespace are help/error text, not distributions; Docker's internal distros are skipped.
+pub fn decode_wsl_list(bytes: &[u8]) -> Vec<String> {
+    let text = if bytes.starts_with(&[0xFF, 0xFE]) || bytes.iter().take(64).any(|&b| b == 0) {
+        let units: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
         String::from_utf16_lossy(&units)
-    } else { String::from_utf8_lossy(bytes).into_owned() };
-    text.trim_start_matches('\u{feff}').lines().map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with('(')).map(str::to_string).collect::<Vec<_>>().join("\n")
+    } else {
+        String::from_utf8_lossy(bytes).into_owned()
+    };
+    text.lines()
+        .map(|l| l.replace('\0', "").trim_matches(|c: char| c == '\u{feff}' || c.is_whitespace()).to_string())
+        .filter(|l| !l.is_empty() && l.len() <= 64 && !l.chars().any(char::is_whitespace) && !l.starts_with("docker-desktop"))
+        .collect()
 }
 
-#[cfg(windows)]
-fn wsl_distros() -> Vec<String> {
-    let Some(wsl) = on_path("wsl.exe").or_else(|| env_path("SystemRoot").map(|p| p.join("System32").join("wsl.exe"))) else { return vec![]; };
-    let Ok(output) = no_window_command(&wsl.to_string_lossy(), &["-l", "-q"]).output() else { return vec![]; };
-    decode_wsl_output(&output.stdout).lines().map(str::to_string).collect()
-}
-
-#[cfg(windows)]
-fn detect_windows() -> Vec<ProfileDef> {
-    let mut out = Vec::new();
-    let pwsh7 = env_path("ProgramFiles").map(|p| p.join("PowerShell").join("7").join("pwsh.exe"))
-        .filter(|p| p.is_file()).or_else(|| on_path("pwsh")).or_else(|| {
-            env_path("LocalAppData").map(|p| p.join("Microsoft").join("WindowsApps").join("pwsh.exe")).filter(|p| p.is_file())
-        });
-    if let Some(path) = pwsh7 { out.push(profile("pwsh", "PowerShell 7", "pwsh", path, vec!["-NoLogo".into()])); }
-    if let Some(path) = env_path("SystemRoot").map(|p| p.join("System32").join("WindowsPowerShell").join("v1.0").join("powershell.exe")).filter(|p| p.is_file()) {
-        out.push(profile("powershell", "Windows PowerShell", "powershell", path, vec!["-NoLogo".into()]));
-    }
-    if let Some(path) = env_path("ComSpec").or_else(|| on_path("cmd")) {
-        out.push(profile("cmd", "Command Prompt", "cmd", path, vec![]));
-    }
-    if let Some(path) = git_bash() {
-        let mut p = profile("gitbash", "Git Bash", "gitbash", path, vec!["--login".into(), "-i".into()]);
-        p.env = Some(HashMap::from([("CHERE_INVOKING".into(), "1".into())]));
-        out.push(p);
-    }
-    if on_path("wsl.exe").is_some() || env_path("SystemRoot").is_some() {
-        for distro in wsl_distros() {
-            let id = format!("wsl-{}", distro.to_lowercase().replace(' ', "-"));
-            out.push(profile(&id, &format!("WSL: {distro}"), "wsl", PathBuf::from("wsl.exe"), vec!["-d".into(), distro]));
+pub fn slug(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.to_lowercase().chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c);
+        } else if !out.ends_with('-') && !out.is_empty() {
+            out.push('-');
         }
+    }
+    out.trim_end_matches('-').to_string()
+}
+
+#[cfg(windows)]
+fn wsl_distros(system_root: &Path) -> Vec<String> {
+    use std::process::{Command, Stdio};
+    let wsl = system_root.join(r"System32\wsl.exe");
+    if !wsl.is_file() {
+        return Vec::new();
+    }
+    let mut cmd = Command::new(&wsl);
+    cmd.args(["-l", "-q"]).stdin(Stdio::null()).stderr(Stdio::null());
+    crate::winproc::no_window(&mut cmd);
+    match cmd.output() {
+        Ok(o) if o.status.success() => decode_wsl_list(&o.stdout),
+        _ => Vec::new(),
+    }
+}
+
+#[cfg(not(windows))]
+fn wsl_distros(_system_root: &Path) -> Vec<String> {
+    Vec::new()
+}
+
+/// Detects installed shells. Order = display order; the first one is the default. Never fails: missing shells are skipped.
+pub fn detect() -> Vec<ProfileDef> {
+    let mut out = Vec::new();
+    let system_root = env_dir("SystemRoot").or_else(|| env_dir("windir")).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+
+    if let Some(p) = find_pwsh() {
+        out.push(def("pwsh", "PowerShell 7", "pwsh", &p, &["-NoLogo"], "terminal", "#6ea8ff"));
+    }
+    let ps5 = system_root.join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    if ps5.is_file() {
+        out.push(def("powershell", "Windows PowerShell", "powershell", &ps5, &["-NoLogo"], "terminal", "#5ce1e6"));
+    }
+    let cmd = env_dir("ComSpec").filter(|p| p.is_file()).unwrap_or_else(|| system_root.join(r"System32\cmd.exe"));
+    if cmd.is_file() {
+        out.push(def("cmd", "Command Prompt", "cmd", &cmd, &[], "terminalSquare", "#c9d1ef"));
+    }
+    if let Some(bash) = find_git_bash() {
+        out.push(def("gitbash", "Git Bash", "gitbash", &bash, &["--login", "-i"], "gitBranch", "#ff9a62"));
+    }
+    let wsl = system_root.join(r"System32\wsl.exe");
+    for distro in wsl_distros(&system_root) {
+        let id = format!("wsl-{}", slug(&distro));
+        out.push(def(&id, &format!("{distro} (WSL)"), "wsl", &wsl, &["-d", &distro], "server", "#ff7ac6"));
     }
     out
 }
 
-#[cfg(not(windows))]
-fn detect_windows() -> Vec<ProfileDef> {
-    vec![profile("bash", "Bash", "gitbash", PathBuf::from("/bin/bash"), vec!["--login".into(), "-i".into()])]
-}
-
-pub fn detect_profiles() -> Vec<ProfileDef> { detect_windows() }
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(windows)]
-    #[test] fn wsl_output_is_utf16le() {
-        let text = "Windows Boot Manager\r\nUbuntu\r\n".encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>();
-        assert_eq!(decode_wsl_output(&text), "Ubuntu");
+
+    fn utf16(s: &str, bom: bool) -> Vec<u8> {
+        let mut v = Vec::new();
+        if bom {
+            v.extend_from_slice(&[0xFF, 0xFE]);
+        }
+        for u in s.encode_utf16() {
+            v.extend_from_slice(&u.to_le_bytes());
+        }
+        v
     }
-    #[test] fn detected_profiles_have_ids() { assert!(!detect_profiles().is_empty()); }
+
+    #[test]
+    fn decodes_utf16_wsl_list() {
+        let bytes = utf16("Ubuntu-22.04\r\n\r\nDebian\r\ndocker-desktop\r\ndocker-desktop-data\r\n", true);
+        assert_eq!(decode_wsl_list(&bytes), vec!["Ubuntu-22.04", "Debian"]);
+    }
+
+    #[test]
+    fn decodes_utf8_and_rejects_help_text() {
+        assert_eq!(decode_wsl_list(b"Ubuntu\nkali-linux\n"), vec!["Ubuntu", "kali-linux"]);
+        let help = utf16("Windows Subsystem for Linux has no installed distributions.\r\n", false);
+        assert!(decode_wsl_list(&help).is_empty());
+    }
+
+    #[test]
+    fn slugs() {
+        assert_eq!(slug("Ubuntu-22.04"), "ubuntu-22-04");
+        assert_eq!(slug("Debian"), "debian");
+    }
+
+    #[test]
+    fn profile_json_roundtrip_ignores_ui_fields() {
+        let json = r##"{"id":"pwsh","name":"PowerShell 7","kind":"pwsh","command":"pwsh.exe","args":["-NoLogo"],"detected":true,"accent":"#fff","themeId":"x","fontSize":14}"##;
+        let p: ProfileDef = serde_json::from_str(json).unwrap();
+        assert_eq!(p.args, vec!["-NoLogo"]);
+        let back = serde_json::to_string(&p).unwrap();
+        assert!(!back.contains("accent") && !back.contains("\"cwd\""));
+    }
 }

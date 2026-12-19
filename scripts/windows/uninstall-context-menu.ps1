@@ -1,12 +1,13 @@
+<#
+.SYNOPSIS
+  Removes the "Open Kekenik Terminal here" Explorer entries (current user only).
+  Run this BEFORE deleting the portable folder, or switch it off in Settings -> General.
+#>
 $ErrorActionPreference = 'Stop'
-$entries = @(
-  'Software\Classes\Directory\Background\shell\KekenikTerminal',
-  'Software\Classes\Directory\shell\KekenikTerminal',
-  'Software\Classes\Drive\shell\KekenikTerminal'
-)
-foreach ($relative in $entries) {
-  $key = "HKCU:\$relative"
-  if (Test-Path $key) { Remove-Item -Path $key -Recurse -Force }
+foreach ($parent in @('Directory\Background', 'Directory', 'Drive')) {
+  $key = "HKCU:\Software\Classes\$parent\shell\KekenikTerminal"
+  if (Test-Path -LiteralPath $key) { Remove-Item -LiteralPath $key -Recurse -Force }
 }
-& "$env:SystemRoot\System32\ie4uinit.exe" -show
-Write-Host "Kekenik Terminal Explorer integration removed for the current user."
+Add-Type -Namespace Kekenik -Name Shell -MemberDefinition '[DllImport("shell32.dll")] public static extern void SHChangeNotify(int wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);'
+[Kekenik.Shell]::SHChangeNotify(0x08000000, 0, [IntPtr]::Zero, [IntPtr]::Zero)
+Write-Host 'The Explorer entries were removed.'

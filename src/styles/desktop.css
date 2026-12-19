@@ -1,0 +1,33 @@
+/* Desktop shell only (html.is-desktop): native feel + frameless resize zones + onboarding / settings bits. */
+html.is-desktop,
+html.is-desktop body {
+  overscroll-behavior: none;
+  touch-action: pan-x pan-y;
+}
+
+.k-edges { position: fixed; inset: 0; z-index: 2147483000; pointer-events: none; }
+.k-edge { position: absolute; pointer-events: auto; background: transparent; }
+.k-edge-n { top: 0; left: 10px; right: 10px; height: 4px; cursor: ns-resize; }
+.k-edge-s { bottom: 0; left: 10px; right: 10px; height: 5px; cursor: ns-resize; }
+.k-edge-e { right: 0; top: 10px; bottom: 10px; width: 5px; cursor: ew-resize; }
+.k-edge-w { left: 0; top: 10px; bottom: 10px; width: 5px; cursor: ew-resize; }
+.k-edge-ne { top: 0; right: 0; width: 10px; height: 10px; cursor: nesw-resize; }
+.k-edge-nw { top: 0; left: 0; width: 10px; height: 10px; cursor: nwse-resize; }
+.k-edge-se { bottom: 0; right: 0; width: 10px; height: 10px; cursor: nwse-resize; }
+.k-edge-sw { bottom: 0; left: 0; width: 10px; height: 10px; cursor: nesw-resize; }
+html.is-maximized .k-edges,
+html.is-closed .k-edges { display: none; }
+
+.k-explorer { display: inline-flex; align-items: center; gap: 12px; min-width: 0; }
+.k-exe {
+  max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left;
+  font-family: var(--font-term); font-size: 11px; color: var(--text-3);
+}
+
+.ob-explorer {
+  display: flex; align-items: center; gap: 14px; margin-top: 14px; padding: 12px 14px;
+  border-radius: var(--r-3); background: var(--bg-2); box-shadow: inset 0 0 0 1px var(--border);
+}
+.ob-explorer-icon { display: grid; place-items: center; flex: none; width: 34px; height: 34px; border-radius: 10px; color: var(--accent-2); background: var(--bg-3); }
+.ob-explorer-text { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; font-size: 12px; color: var(--text-2); }
+.ob-explorer-text strong { font-size: 13px; font-weight: 600; color: var(--text-0); }

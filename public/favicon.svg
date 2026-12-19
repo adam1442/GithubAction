@@ -1,11 +1,42 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
   <defs>
-    <linearGradient id="tile" x1="120" y1="80" x2="900" y2="960" gradientUnits="userSpaceOnUse"><stop stop-color="#171529"/><stop offset="1" stop-color="#090b18"/></linearGradient>
-    <linearGradient id="aurora" x1="220" y1="220" x2="820" y2="800" gradientUnits="userSpaceOnUse"><stop stop-color="#8b5cf6"/><stop offset=".52" stop-color="#22d3ee"/><stop offset="1" stop-color="#f472b6"/></linearGradient>
-    <filter id="glow" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="22" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1b1e38"/>
+      <stop offset="1" stop-color="#07080f"/>
+    </linearGradient>
+    <radialGradient id="glowA" cx="0.22" cy="0.18" r="0.75">
+      <stop offset="0" stop-color="#7c5cff" stop-opacity="0.42"/>
+      <stop offset="1" stop-color="#7c5cff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowB" cx="0.85" cy="0.9" r="0.7">
+      <stop offset="0" stop-color="#ff7ac6" stop-opacity="0.3"/>
+      <stop offset="1" stop-color="#ff7ac6" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#9b84ff" stop-opacity="0.85"/>
+      <stop offset="0.5" stop-color="#5ce1e6" stop-opacity="0.25"/>
+      <stop offset="1" stop-color="#ff7ac6" stop-opacity="0.7"/>
+    </linearGradient>
+    <linearGradient id="ink" gradientUnits="userSpaceOnUse" x1="250" y1="270" x2="790" y2="790">
+      <stop offset="0" stop-color="#8b6cff"/>
+      <stop offset="0.52" stop-color="#5ce1e6"/>
+      <stop offset="1" stop-color="#ff7ac6"/>
+    </linearGradient>
+    <filter id="blur" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="30"/>
+    </filter>
   </defs>
-  <rect x="32" y="32" width="960" height="960" rx="250" fill="url(#tile)" stroke="url(#aurora)" stroke-width="18"/>
-  <path d="M280 350 500 535 280 720" fill="none" stroke="url(#aurora)" stroke-width="76" stroke-linecap="round" stroke-linejoin="round" filter="url(#glow)"/>
-  <path d="M545 720h190" fill="none" stroke="url(#aurora)" stroke-width="76" stroke-linecap="round" filter="url(#glow)"/>
-  <path d="M710 220l30 82 82 30-82 30-30 82-30-82-82-30 82-30z" fill="url(#aurora)" filter="url(#glow)"/>
+  <rect x="48" y="48" width="928" height="928" rx="228" fill="url(#bg)"/>
+  <rect x="48" y="48" width="928" height="928" rx="228" fill="url(#glowA)"/>
+  <rect x="48" y="48" width="928" height="928" rx="228" fill="url(#glowB)"/>
+  <rect x="60" y="60" width="904" height="904" rx="216" fill="none" stroke="url(#rim)" stroke-width="7"/>
+  <g filter="url(#blur)" opacity="0.8" fill="none" stroke="url(#ink)" stroke-width="92" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M322 338 L566 524 L322 710"/>
+    <path d="M610 724 H746"/>
+  </g>
+  <g fill="none" stroke="url(#ink)" stroke-width="84" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M322 338 L566 524 L322 710"/>
+    <path d="M610 724 H746"/>
+  </g>
+  <path d="M742 262 L762 318 L818 338 L762 358 L742 414 L722 358 L666 338 L722 318 Z" fill="url(#ink)"/>
 </svg>

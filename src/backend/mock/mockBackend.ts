@@ -54,7 +54,7 @@ export function createMockBackend(): Backend {
       async openExternal(url) { window.open(url, '_blank', 'noopener,noreferrer'); },
       async appVersion() { return '0.1.0'; },
       async dataDir() { return null; },
-      explorerIntegration: { supported: false, async status() { return false; }, async set() { /* Windows only */ }, async path() { return ''; } },
+      explorerIntegration: { supported: false, async status() { return false; }, async set() { /* Windows only */ } },
       onOpenRequest() { return () => undefined; },
     },
   };

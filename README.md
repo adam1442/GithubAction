@@ -45,16 +45,8 @@ Tests: `npx tsx scripts/selfcheck.ts check03.ts check05.ts check06.ts contrast.t
 Details: `docs/ARCHITECTURE.md`, `docs/BACKEND_CONTRACT.md`, `docs/DESIGN_SYSTEM.md`, `docs/PERF_BUDGET.md`, `docs/PERF_REPORT.md`, `docs/PERSIAN.md`.
 
 
-## Stage 07 — Windows portable desktop build
-Prerequisites: Node 20+, stable Rust (the pinned Tauri 2.13.1 requires Rust 1.92+), and Microsoft Edge WebView2 Runtime.
-
-```sh
-npm ci
-npm run tauri:dev
-npm run tauri:build -- --no-bundle --target x86_64-pc-windows-msvc
-```
-
-The CI workflow builds `Kekenik Terminal.exe` and assembles a portable ZIP with Explorer scripts and `README-PORTABLE.txt`.
-Runtime data lives in `KekenikData` beside the exe (LOCALAPPDATA fallback if unwritable); WebView2 cache is separated into
-`KekenikData/WebView2`. See `docs/RELEASE.md` for artifacts, SHA256 verification and CI failure reporting. The executable
-is unsigned, so SmartScreen may report an unknown publisher.
+## Desktop app (Stage 07)
+Portable Windows 10/11 x64 build (Tauri 2, WebView2, ConPTY). CI builds it: see [docs/RELEASE.md](docs/RELEASE.md). Local build on Windows:
+prerequisites **Rust (MSVC)**, **Node 20**, **WebView2 Runtime**; then `npm ci && npm run tauri:build` → `src-tauri\target\release\kekenik-terminal.exe` (rename to `Kekenik Terminal.exe`).
+`npm run tauri:dev` starts the dev window. Scripts: `build` / `build:web` (web preview, Mock backend), `build:desktop` (Tauri frontend, no Mock), `tauri:dev`, `tauri:build`, `icons` (re-render `public/favicon.svg` → all icon sizes).
+Rust tests (any OS): `cd src-tauri && cargo test -p kekenik-core`. User docs: [scripts/windows/README-PORTABLE.txt](scripts/windows/README-PORTABLE.txt).

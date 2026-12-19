@@ -1,4 +1,5 @@
-import { attachShellIntegration, clearRunning, paneCwd, setPaneCwd } from './shellIntegration';
+import { attachShellIntegration, clearRunning, paneCwd, paneShell, setPaneCwd } from './shellIntegration';
+import { flavorOf, formatDrop } from './dropPaths';
 import type { Backend, ProfileDef, PtyHandle } from '../backend/types';
 import { runCommand } from '../app/commands';
 import { matchCommand } from '../app/keybindings';
@@ -158,14 +159,6 @@ export class TerminalView {
       if ((e.target as Element).closest('.find-bar')) return;
       this.contextMenu(e as MouseEvent);
     });
-    this.bag.on(window, 'kekenik:native-drop', ((event: Event) => {
-      if (!this.focused && !this.pane.contains(document.activeElement)) return;
-      const paths = (event as CustomEvent<string[]>).detail;
-      if (!paths?.length || !this.pty) return;
-      const quote = (path: string): string => `"${path.replace(/"/g, '\"')}"`;
-      const text = paths.length === 1 ? `cd ${quote(paths[0])}` : paths.map(quote).join(' ');
-      this.pty.write(text + '\r');
-    }) as EventListener);
     this.bag.on(this.pane, 'mouseup', () => {
       if (appStore.get().settings.copyOnSelect && term.hasSelection()) void this.o.backend.clipboard.writeText(this.selectionText());
     });
@@ -427,6 +420,15 @@ export class TerminalView {
       return;
     }
     this.sendPaste(text);
+  }
+
+  /** Explorer drag & drop: types the quoted path(s); one folder dropped on an idle prompt becomes `cd <folder>`. */
+  dropPaths(paths: string[], dirs: boolean[]): void {
+    const idle = !paneShell.get()[this.o.leafId]?.commandRunning;
+    const text = formatDrop(paths, flavorOf(this.o.profile.kind, this.o.profile.command), paths.length === 1 && dirs[0] === true && idle);
+    if (!text) return;
+    this.sendPaste(text);
+    this.focus();
   }
 
   private sendPaste(text: string): void {

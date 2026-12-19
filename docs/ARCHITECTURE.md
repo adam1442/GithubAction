@@ -93,14 +93,27 @@ See `BACKEND_CONTRACT.md`. Nothing in the UI changed: implement `Backend` in `sr
 Data path: `pty.onData → OutputPump.push → rAF (or 0 ms timeout while hidden) → term.write(≤64 KB, cb) → cb → pty.ack(n)`.
 
 
-## Stage 07 — native Tauri shell
-- `src-tauri/Cargo.toml` is a workspace with the app crate and `crates/kekenik-core`; the core has no Tauri dependency.
-- `src/backend/tauri.ts` implements `Backend`; `src/backend/index.ts` selects it for the `tauri` Vite mode or Tauri internals.
-  The web target retains `mock/`; desktop tree-shaking removes Mock-only initialization.
-- `src-tauri/src/lib.rs` creates `main` in Rust with `app.windows: []`, a portable data directory and a separate WebView2
-  data directory. The window starts hidden and `app_ready` shows it after the first painted frame.
-- `commands/pty.rs` adapts core callbacks to `Channel<InvokeResponseBody>`; output is `Raw(Vec<u8>)`, input is a raw
-  request body with the PTY id in `x-kekenik-pty-id`. The frontend buffers data until `TerminalView` subscribes.
-- `commands/git.rs` moves blocking Git CLI work to `spawn_blocking`. `commands/window.rs` owns native window operations;
-  `commands/system.rs` owns version/data-dir/Explorer and queued open requests. Single-instance is the first plugin.
-- `src/app/native.ts` is loaded only for the Tauri backend. It owns native-only listeners and is disposed with the app.
+## Stage 07 — Tauri 2 desktop shell
+```
+src-tauri/
+  Cargo.toml            workspace root = the app crate `kekenik-terminal` (lib `kekenik_terminal_lib`) + member `crates/kekenik-core`
+  tauri.conf.json       productName, strict CSP, `app.windows: []` (the window is created in Rust), `bundle.active:false`
+  capabilities/default.json   minimal ACL: event listen, start-dragging, toggle-maximize, start-resize-dragging
+  .cargo/config.toml    static CRT for x86_64-pc-windows-msvc (read only when cargo runs inside src-tauri/ — Tauri CLI and CI do)
+  crates/kekenik-core/  NO tauri dependency, 35 unit tests (run on Linux in the sandbox)
+    args.rs       CLI parsing (--cwd, positional dir, --profile, --new-tab, --maximized) + the `C:"` quirk of "%V"
+    explorer.rs   HKCU key/command builders (pure) + `registry` (cfg windows, winreg)
+    git.rs        git CLI runner (10 s timeout, CREATE_NO_WINDOW) + porcelain-v2 / branch / log parsers
+    integration.rs  include_str! of ../../shell-integration/* → written to <data>/shell-integration/ (only when changed)
+    profiles.rs   detection (pwsh, powershell, cmd, Git Bash via registry/PATH/common dirs, WSL via UTF-16 `wsl -l -q`)
+    shell.rs      profile → program/args/env/cwd incl. integration injection per shell
+    pty.rs        portable-pty manager: reader / pump / waiter / writer threads, FlowGate (Mutex+Condvar), coalescing ≤ 4 ms while streaming
+    storage.rs    portable data dir, atomic JSON files, `setting*()` peeks into settings.json
+    winjob.rs     Job Object (KILL_ON_JOB_CLOSE | SILENT_BREAKAWAY_OK): shells die with the app, GUI apps started from them survive
+  src/lib.rs      run(): arg parse → WebView2 check (native MessageBox) → data dir → plugins (single-instance FIRST) → window built in Rust
+  src/commands/   pty, profiles, git, window, system, storage (thin wrappers; blocking work runs on the blocking pool)
+```
+**Data flow (desktop).** `TerminalView → backend.spawn → invoke('pty_spawn', {opts, onEvent: Channel})`. Output bytes: reader thread → pump thread → `Channel.send(InvokeResponseBody::Raw)` → `Channel.onmessage(ArrayBuffer)` → `onData`. The exit notice is `InvokeResponseBody::Json({"exit":code})` on the **same** channel (ordering guarantee). Input: `invoke('pty_write', Uint8Array, {headers:{'x-pty-id'}})`, serialised/coalesced in `tauri.ts` and queued to a writer thread in Rust (never blocks IPC). Acks are summed per tick (`setTimeout 0`) → `pty_ack`.
+**Window.** Created hidden, frameless, transparent, shadowed, WebView2 profile in `<data>/WebView2`. `app_ready` (first paint, after rAF) shows it; a 10 s one-shot thread is the safety net. Size/pos/maximized are saved to `window-state.json` on close and restored only if the position is still on a monitor. Visibility (minimised) → `window.onVisibilityChange(bool)` via `eval`; `maximize-change` event on every Resized.
+**Frontend desktop-only code:** `backend/tauri.ts`, `app/desktop.ts` (native feel, 8 resize hit-zones → `startResizeDragging`, file drop → `TerminalView.dropPaths`, `open-request` → new tab, Acrylic on `backgroundBlur`, `app_ready`), `terminal/dropPaths.ts` (pure quoting), `ui/settings/ExplorerRow.tsx` (Settings switch + onboarding hint), `styles/desktop.css`.
+**Builds.** `npm run build` / `build:web` = single-file web preview with the Mock. `npm run build:desktop` = `vite build --mode desktop` (`.env.desktop` → `VITE_TARGET=tauri`): split chunks, Mock and debug tooling tree-shaken out.

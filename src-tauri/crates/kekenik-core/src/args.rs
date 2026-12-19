@@ -1,64 +1,145 @@
-use crate::types::OpenRequest;
-use std::path::PathBuf;
+//! Command-line parsing for the first launch and for forwarded second launches (Explorer, shortcuts).
+use serde::Serialize;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct LaunchArgs {
-    pub cwd: Option<PathBuf>,
-    pub profile: Option<String>,
+/// What the user asked for on the command line. Serialised as the payload of the `open-request` event.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile_id: Option<String>,
     pub new_tab: bool,
     pub maximized: bool,
 }
 
-/// Remove Explorer's occasional trailing quote without damaging a drive root (`C:\\`).
-pub fn clean_path(value: &str) -> String {
-    let mut value = value.trim().trim_matches('"').trim().to_string();
-    if value.ends_with('\\') && value.len() > 3 {
-        let bytes = value.as_bytes();
-        if bytes[bytes.len() - 2] != b':' { value.pop(); }
+impl OpenRequest {
+    /// True when the request asks the frontend to open something (a directory, a profile or an explicit new tab).
+    pub fn wants_tab(&self) -> bool {
+        self.cwd.is_some() || self.profile_id.is_some() || self.new_tab
     }
-    value
 }
 
-pub fn parse_args<I, S>(args: I) -> Result<LaunchArgs, String>
-where I: IntoIterator<Item = S>, S: Into<String> {
-    let mut out = LaunchArgs::default();
-    let mut it = args.into_iter().map(Into::into).peekable();
-    let _executable = it.next();
-    while let Some(arg) = it.next() {
-        match arg.as_str() {
-            "--cwd" => { let v = it.next().ok_or("--cwd requires a directory")?; out.cwd = Some(PathBuf::from(clean_path(&v))); }
-            "--profile" => { let v = it.next().ok_or("--profile requires an id or name")?; out.profile = Some(v); }
-            "--new-tab" => out.new_tab = true,
-            "--maximized" => out.maximized = true,
-            "--" => { if let Some(v) = it.next() { out.cwd = Some(PathBuf::from(clean_path(&v))); } }
-            _ if arg.starts_with("--cwd=") => out.cwd = Some(PathBuf::from(clean_path(&arg[6..]))),
-            _ if arg.starts_with("--profile=") => out.profile = Some(arg[10..].to_string()),
-            _ if arg.starts_with('-') => return Err(format!("Unknown argument: {arg}")),
-            _ => out.cwd = Some(PathBuf::from(clean_path(&arg))),
+/// Normalises a path coming from `%V`: Explorer passes `"C:\"` which the C runtime parses as `C:"`.
+/// Strips quotes, repairs drive roots (`C:` → `C:\`) and removes trailing separators of other paths.
+pub fn clean_path_arg(raw: &str) -> String {
+    let trimmed = raw.trim().trim_start_matches('"');
+    // everything after a stray quote belongs to swallowed arguments, not to the path
+    let mut s = match trimmed.find('"') {
+        Some(i) => trimmed[..i].to_string(),
+        None => trimmed.to_string(),
+    };
+    s = s.trim().to_string();
+    if s.ends_with("\\.") || s.ends_with("/.") {
+        s.truncate(s.len() - 1);
+    }
+    let bytes = s.as_bytes();
+    if bytes.len() == 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic() {
+        s.push('\\');
+        return s;
+    }
+    while s.len() > 3 && (s.ends_with('\\') || s.ends_with('/')) {
+        s.pop();
+    }
+    s
+}
+
+/// Parses arguments WITHOUT the executable name. Unknown flags are ignored.
+pub fn parse(args: &[String]) -> OpenRequest {
+    let mut req = OpenRequest::default();
+    let mut positional: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        let (flag, inline) = match a.split_once('=') {
+            Some((f, v)) if f.starts_with("--") => (f, Some(v.to_string())),
+            _ => (a, None),
+        };
+        match flag {
+            "--cwd" | "--profile" => {
+                let value = match inline {
+                    Some(v) => Some(v),
+                    None => {
+                        i += 1;
+                        args.get(i).cloned()
+                    }
+                };
+                if let Some(v) = value {
+                    if flag == "--cwd" {
+                        let cleaned = clean_path_arg(&v);
+                        if !cleaned.is_empty() {
+                            req.cwd = Some(cleaned);
+                        }
+                    } else if !v.trim().is_empty() {
+                        req.profile_id = Some(v.trim().to_string());
+                    }
+                }
+            }
+            "--new-tab" => req.new_tab = true,
+            "--maximized" => req.maximized = true,
+            _ if !a.starts_with('-') && positional.is_none() => {
+                let cleaned = clean_path_arg(a);
+                if !cleaned.is_empty() {
+                    positional = Some(cleaned);
+                }
+            }
+            _ => {}
         }
+        i += 1;
     }
-    Ok(out)
-}
-
-pub fn request_from_launch(args: &LaunchArgs, inherited_cwd: &str) -> OpenRequest {
-    OpenRequest {
-        cwd: args.cwd.as_ref().map(|p| p.to_string_lossy().into_owned()).or_else(|| Some(inherited_cwd.to_string())),
-        profile_id: args.profile.clone(),
+    if req.cwd.is_none() {
+        req.cwd = positional;
     }
+    req
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn parses_explorer_and_cli_args() {
-        let a = parse_args(vec!["Kekenik Terminal.exe", "--cwd", "\"C:\\work\\\"", "--profile", "pwsh", "--new-tab", "--maximized"]).unwrap();
-        assert_eq!(a.cwd, Some(PathBuf::from("C:\\work")));
-        assert_eq!(a.profile.as_deref(), Some("pwsh"));
-        assert!(a.new_tab && a.maximized);
+
+    fn v(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| s.to_string()).collect()
     }
+
     #[test]
-    fn preserves_drive_root() { assert_eq!(clean_path("\"C:\\\""), "C:\\"); }
+    fn parses_flags() {
+        let r = parse(&v(&["--cwd", r"C:\Users\me\proj", "--profile", "pwsh", "--new-tab", "--maximized"]));
+        assert_eq!(r.cwd.as_deref(), Some(r"C:\Users\me\proj"));
+        assert_eq!(r.profile_id.as_deref(), Some("pwsh"));
+        assert!(r.new_tab && r.maximized && r.wants_tab());
+    }
+
     #[test]
-    fn rejects_unknown_flags() { assert!(parse_args(vec!["x", "--wat"]).is_err()); }
+    fn parses_equals_and_positional() {
+        assert_eq!(parse(&v(&["--cwd=D:\\x"])).cwd.as_deref(), Some("D:\\x"));
+        assert_eq!(parse(&v(&[r"D:\work"])).cwd.as_deref(), Some(r"D:\work"));
+        assert_eq!(parse(&v(&["--profile=Git Bash"])).profile_id.as_deref(), Some("Git Bash"));
+    }
+
+    #[test]
+    fn explicit_cwd_beats_positional() {
+        assert_eq!(parse(&v(&["E:\\a", "--cwd", "F:\\b"])).cwd.as_deref(), Some("F:\\b"));
+    }
+
+    #[test]
+    fn drive_root_quirk() {
+        // `--cwd "C:\"` arrives as `C:"`
+        assert_eq!(parse(&v(&["--cwd", "C:\""])).cwd.as_deref(), Some("C:\\"));
+        assert_eq!(clean_path_arg("C:"), "C:\\");
+        assert_eq!(clean_path_arg("C:\\"), "C:\\");
+        assert_eq!(clean_path_arg("\"D:\\Projects\\\""), "D:\\Projects");
+        assert_eq!(clean_path_arg("C:\\Users\\me\\"), "C:\\Users\\me");
+        assert_eq!(clean_path_arg("C:\\."), "C:\\");
+    }
+
+    #[test]
+    fn swallowed_arguments_are_cut() {
+        assert_eq!(clean_path_arg("C:\" --new-tab"), "C:\\");
+    }
+
+    #[test]
+    fn empty_is_no_request() {
+        assert!(!parse(&[]).wants_tab());
+        assert!(!parse(&v(&["--maximized"])).wants_tab());
+    }
 }

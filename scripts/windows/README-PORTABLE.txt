@@ -1,20 +1,40 @@
-Kekenik Terminal — portable Windows 10 x64
-==========================================
+KEKENIK TERMINAL - portable edition (Windows 10 / 11, x64)
+==========================================================
 
-This folder is self-contained. Run "Kekenik Terminal.exe"; no installer or administrator rights are required.
-Data is stored in KekenikData beside the executable. If that folder is not writable, the app uses
-%LOCALAPPDATA%\KekenikTerminal and reports the actual path through the backend dataDir() method.
-WebView2 data is kept in KekenikData\WebView2. Microsoft Edge WebView2 Runtime (Evergreen) is required;
-install it from https://developer.microsoft.com/microsoft-edge/webview2/ if Windows does not already have it.
+Start:   double-click "Kekenik Terminal.exe". There is no installer.
 
-The executable is unsigned, so Windows SmartScreen may show "Unknown publisher". Verify the ZIP SHA256
-against the release artifact before running it.
+WHAT "PORTABLE" MEANS
+  * Everything the app stores lives in the "KekenikData" folder next to the exe:
+      settings.json, workspace.json, profiles.json, window-state.json,
+      shell-integration\ (small scripts for PowerShell / bash) and WebView2\ (the web engine's cache).
+  * Nothing is written to AppData by default. If the folder is read-only (for example Program Files),
+    the app falls back to %LOCALAPPDATA%\KekenikTerminal and Settings -> About shows the folder in use.
+  * Copy or move the whole folder to another PC or USB stick; your settings travel with it.
+  * Optional Explorer integration (below) is the only thing that touches the registry (current user only).
 
-Explorer integration (optional, HKCU only):
-  Settings → General → Windows Explorer integration, or run scripts\windows\install-context-menu.ps1.
-  Remove it with Settings → General or scripts\windows\uninstall-context-menu.ps1 before deleting this folder.
-  Windows 10 shows the entry directly; Windows 11 may place it under "Show more options".
+REQUIREMENTS
+  * Microsoft Edge WebView2 Runtime. It is part of Windows 11 and of current Windows 10 updates.
+    If it is missing, the app tells you and offers the download page:
+    https://go.microsoft.com/fwlink/p/?LinkId=2124703
+  * Nothing else: no Visual C++ redistributable, no admin rights.
 
-To uninstall: disable/remove Explorer integration first, close all shells, then delete this folder.
-No telemetry is collected. Shell integration can be disabled in Settings → General.
-Acrylic blur can lag during dragging on Windows 10; disable Background blur if needed.
+WINDOWS SMARTSCREEN
+  The exe is not code-signed, so Windows may show "Windows protected your PC / Unknown publisher".
+  Click "More info" -> "Run anyway". You can compare the SHA256 file shipped with the download:
+      Get-FileHash .\Kekenik-Terminal-*-portable.zip -Algorithm SHA256
+
+EXPLORER INTEGRATION: "Open Kekenik Terminal here"
+  Enable:   Settings -> General -> "Windows Explorer integration"   (or run scripts\install-context-menu.ps1)
+  Disable:  switch it off in Settings, or run scripts\uninstall-context-menu.ps1
+  Windows 10 shows the entry directly; Windows 11 shows it under "Show more options" (Shift+F10).
+  If you move the folder, the entry is repaired automatically on the next start
+  (Settings -> General -> "Repair Explorer entry after moving the app"), or re-run the install script.
+  If PowerShell blocks the scripts, run:  powershell -ExecutionPolicy Bypass -File scripts\install-context-menu.ps1
+
+COMMAND LINE
+  "Kekenik Terminal.exe" [folder] [--cwd <folder>] [--profile <id or name>] [--new-tab] [--maximized]
+  A second launch hands its arguments to the running window and opens a new tab there.
+
+UNINSTALL
+  1. Switch the Explorer integration off (Settings, or scripts\uninstall-context-menu.ps1).
+  2. Close the app and delete the folder. Nothing else is left on the PC.

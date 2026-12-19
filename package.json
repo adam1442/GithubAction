@@ -10,24 +10,26 @@
     "typecheck": "tsc --noEmit",
     "build:split": "tsc --noEmit && KEKENIK_SPLIT=1 vite build",
     "build:web": "tsc --noEmit && vite build",
-    "build:desktop": "tsc --noEmit && vite build --mode tauri",
+    "build:desktop": "tsc --noEmit && vite build --mode desktop",
+    "tauri": "tauri",
     "tauri:dev": "tauri dev",
-    "tauri:build": "tauri build",
-    "icon": "node scripts/generate-icons.mjs"
+    "tauri:build": "tauri build --no-bundle",
+    "icons": "node scripts/make-icon.mjs && tauri icon src-tauri/icons/icon-source.png -o src-tauri/icons"
   },
   "devDependencies": {
     "@preact/preset-vite": "^2.10.6",
+    "@resvg/resvg-js": "2.6.2",
+    "@tauri-apps/cli": "2.13.1",
     "@types/node": "22.19.17",
     "tsx": "^4.23.16",
     "typescript": "5.9.3",
     "vite": "7.3.7",
-    "vite-plugin-singlefile": "2.3.0",
-    "@tauri-apps/cli": "2.13.1",
-    "@resvg/resvg-js": "2.6.2"
+    "vite-plugin-singlefile": "2.3.0"
   },
   "dependencies": {
     "@fontsource-variable/inter": "^5.3.2",
     "@fontsource-variable/jetbrains-mono": "^5.3.1",
+    "@tauri-apps/api": "2.13.0",
     "@xterm/addon-clipboard": "^0.2.0",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/addon-search": "^0.16.0",
@@ -38,12 +40,6 @@
     "@xterm/xterm": "^6.0.0",
     "preact": "^11.3.0",
     "vazir-code-font": "^1.1.2",
-    "vazirmatn": "^33.0.3",
-    "@tauri-apps/api": "2.13.0",
-    "@tauri-apps/plugin-clipboard-manager": "2.5.0",
-    "@tauri-apps/plugin-opener": "2.7.3"
-  },
-  "sideEffects": [
-    "**/*.css"
-  ]
+    "vazirmatn": "^33.0.3"
+  }
 }

@@ -137,23 +137,23 @@ Pastes above 64 KB are sent to `pty.write` in 16 KB slices (bracketed markers se
 **Debug surface.** `window.__kekenikDebug` exists only with `?debug=1` or a dev build; the desktop build must not set that flag.
 
 
-## Stage 07 — Rust implementation status (append-only)
-- `pty_spawn`, `pty_write`, `pty_ack`, `pty_resize`, `pty_kill`, `pty_cwd`: core manager implemented; raw output and
-  raw input are supported. `pty_write` is the additive transport detail: the id is in `x-kekenik-pty-id`, while the
-  request body is `application/octet-stream`. Windows ConPTY/process-tree verification remains CI/Windows work.
-- `list_profiles` / `refresh_profiles`: detected PowerShell 7, Windows PowerShell, CMD, Git Bash and WSL profiles;
-  inline `SpawnOptions.profile` remains preferred. Cache is in memory.
-- `git.*`: CLI implementation and parsers are present for status, branches, log, diff, stage, unstage, commit,
-  checkout and show. Commands use the contract prefix, stable environment, 10 s timeout and blocking worker tasks.
-- `storage.*`: `<dataDir>/<key>.json`, temp+rename writes, traversal-resistant keys. `dataDir()` reports the actual
-  portable or LOCALAPPDATA fallback directory.
-- `clipboard.*`: uses `tauri-plugin-clipboard-manager`; `system.openExternal` allows http/https/mailto through the
-  opener plugin. `appVersion`, `dataDir`, `onOpenRequest` and queued `open_requests_take` are implemented.
-- `window.*`: custom Rust commands implement minimize, maximize, close, state, always-on-top and dragging. `maximize-change`
-  and `window-visibility` events are emitted. `set_window_effect` uses Tauri `set_effects`; opacity is a webview-surface
-  CSS property. Resize hit zones call the core JS window resize API.
-- `system.explorerIntegration`: HKCU registry implementation, current exe path, startup auto-repair and PowerShell
-  install/uninstall scripts are present. Windows registry behavior is unverified in this Linux sandbox.
-- Native settings additions: `shellIntegration`, `explorerIntegration`, `explorerAutoRepair`, `explorerHintDismissed`.
-  Existing `gitPath`, `gitMaxFiles`, `gitIgnoreSubmodules`, `confirmClose`, `backgroundBlur` and `windowOpacity` are read
-  from `settings.json` by Rust. No existing contract method was removed or retyped.
+## Stage 07 — Rust implementation (additive; nothing above changed)
+Optional members added to `types.ts` (desktop only, the Mock omits them): `window.setEffect?('none'|'acrylic'|'mica')`, `system.exePath?()`, `system.appReady?()`, `system.pathKinds?(paths)`, `system.onFileDrop?(cb)`.
+New setting keys the Rust side **reads from `settings.json`**: `gitPath` (git exe), `shellIntegration` (default true), `explorerAutoRepair` (default true). Storage keys map to `<dataDir>/<key>.json` (`[A-Za-z0-9._-]` only).
+`SpawnOptions.profile` is honoured first; Rust never needs the frontend's UI-only fields. PTY output = raw bytes on a `Channel`; the exit notice is JSON `{exit:number|null}` on the same channel.
+
+| Contract member | Tauri command / event | Rust status |
+|---|---|---|
+| `listProfiles` | `list_profiles` (+ `refresh_profiles`) | implemented, detection UNVERIFIED on Windows |
+| `spawn`, `PtyHandle.*` | `pty_spawn`, `pty_write` (raw body + `x-pty-id`), `pty_resize`, `pty_ack`, `pty_kill`, `pty_cwd` (always `null`; the UI tracks OSC 7/9;9) | core unit-tested on Linux; app layer UNVERIFIED |
+| flow control | `FlowGate` 128 KiB, blocking wait in the reader | implemented + tested (`flow_gate_blocks_until_acked`, flood test) |
+| `git.*` | `git_status/branches/log/diff/show/stage/unstage/commit/checkout` | implemented + tested against real git on Linux |
+| `storage.*` | `storage_load/save` (atomic temp+rename) | implemented + tested |
+| `clipboard.*` | `clipboard_read/write` (tauri-plugin-clipboard-manager, Rust side) | implemented, UNVERIFIED |
+| `window.*` | `win_minimize/toggle_maximize/close/start_dragging/is_maximized/set_always_on_top`, event `maximize-change`, `set_window_effect`, `app_ready` | implemented, UNVERIFIED |
+| `system.openExternal` | `open_external` (http/https/mailto, tauri-plugin-opener) | implemented, UNVERIFIED |
+| `system.appVersion/dataDir/exePath` | `app_version`, `data_dir`, `exe_path` | implemented |
+| `system.explorerIntegration` | `explorer_status`, `explorer_set` (HKCU) | implemented; core compiled for `x86_64-pc-windows-msvc` |
+| `system.onOpenRequest` | event `open-request` + `take_initial_open_request` (first launch, taken once) | implemented, UNVERIFIED |
+| `system.onFileDrop/pathKinds` | webview drag-drop event, `paths_are_dirs` | implemented, UNVERIFIED |
+| visibility hook | `eval("window.onVisibilityChange(bool)")` from window events | implemented, UNVERIFIED |

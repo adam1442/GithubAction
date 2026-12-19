@@ -4,104 +4,177 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Optional version override
+        description: 'Version label used in the zip name (empty = version from package.json, or the tag)'
         required: false
         type: string
       low_memory_hint:
-        description: Enable the optional WebView2 low-memory hint
+        description: 'Enable the experimental WebView2 low-memory hint (cargo feature webview2-low-memory)'
         required: false
-        default: false
         type: boolean
+        default: false
       release:
-        description: Publish a GitHub release
+        description: 'Also publish a GitHub Release with the zip and checksum'
         required: false
-        default: false
         type: boolean
+        default: false
   push:
-    tags: ['v*']
-
-permissions:
-  contents: write
+    tags:
+      - 'v*'
 
 concurrency:
-  group: windows-portable-${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
-  windows-portable:
+  build:
+    name: Build portable exe (Windows x64)
     runs-on: windows-latest
     timeout-minutes: 45
+    permissions:
+      contents: write
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_TERM_COLOR: never
+      TARGET: x86_64-pc-windows-msvc
     defaults:
-      shell: pwsh
+      run:
+        shell: pwsh
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
         with:
           node-version: 20
           cache: npm
-      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Set up Rust (stable, x64 MSVC)
+        uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
-      - uses: Swatinem/rust-cache@v2
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
-      - name: Install frontend dependencies
-        run: npm ci --no-audit --no-fund
-      - name: Check Rust before compiling the app
-        run: |
-          cargo check --manifest-path src-tauri/Cargo.toml --locked 2>&1 | Tee-Object -FilePath cargo-check.log
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Test platform-independent core
-        run: cargo test -p kekenik-core
-      - name: Build portable executable
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Resolve version
+        id: ver
         env:
-          CARGO_INCREMENTAL: 0
-          LOW_MEMORY_HINT: ${{ inputs.low_memory_hint }}
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          $features = ''
-          if ($env:LOW_MEMORY_HINT -eq 'true') { $features = '--features webview2-low-memory' }
-          npm run tauri build -- --no-bundle --target x86_64-pc-windows-msvc $features
+          $v = $env:INPUT_VERSION
+          if (-not $v) {
+            if ($env:GITHUB_REF_TYPE -eq 'tag') { $v = $env:GITHUB_REF_NAME.TrimStart('v') }
+            else { $v = (Get-Content package.json -Raw | ConvertFrom-Json).version }
+          }
+          $v = $v -replace '[^0-9A-Za-z._-]', '-'
+          "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Version: $v"
+
+      - name: Typecheck and build the frontend (desktop target)
+        run: |
+          npm run build:desktop
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Assemble portable ZIP and checksum
-        env:
-          VERSION_INPUT: ${{ inputs.version }}
+
+      - name: cargo check (fail early, readable errors)
+        working-directory: src-tauri
         run: |
-          $ErrorActionPreference = 'Stop'
-          $exes = Get-ChildItem 'src-tauri/target/x86_64-pc-windows-msvc/release/*.exe' -ErrorAction SilentlyContinue
-          if (-not $exes) { $exes = Get-ChildItem 'src-tauri/target/release/*.exe' -ErrorAction SilentlyContinue }
-          if (-not $exes) { throw 'No Windows executable was produced.' }
-          $version = if ($env:VERSION_INPUT) { $env:VERSION_INPUT } else { (Get-Content package.json | ConvertFrom-Json).version }
-          $name = "Kekenik-Terminal-$version-win10-x64-portable"
-          $package = Join-Path 'dist-portable' $name
-          New-Item -ItemType Directory -Path $package -Force | Out-Null
-          Copy-Item $exes[0].FullName (Join-Path $package 'Kekenik Terminal.exe')
-          New-Item -ItemType Directory -Path (Join-Path $package 'scripts/windows') -Force | Out-Null
-          Copy-Item 'scripts/windows/*.ps1' (Join-Path $package 'scripts/windows')
-          Copy-Item 'scripts/windows/README-PORTABLE.txt' (Join-Path $package 'README-PORTABLE.txt')
-          New-Item -ItemType Directory -Path (Join-Path $package 'KekenikData') -Force | Out-Null
-          Set-Content (Join-Path $package 'KekenikData/README.txt') 'Runtime data is created here on first launch.'
-          Compress-Archive -Path $package -DestinationPath "dist-portable/$name.zip" -Force
-          $hash = Get-FileHash "dist-portable/$name.zip" -Algorithm SHA256
-          Set-Content "dist-portable/$name.zip.sha256" "$($hash.Hash)  $name.zip"
-      - name: Upload portable artifact
+          $ErrorActionPreference = 'Continue'
+          New-Item -ItemType Directory -Force -Path ../ci-logs | Out-Null
+          $flags = @()
+          if (Test-Path Cargo.lock) { $flags += '--locked' } else { Write-Host '::warning::src-tauri/Cargo.lock is missing - building without --locked. Commit the Cargo.lock artifact of this run.' }
+          cargo check --workspace --target $env:TARGET @flags 2>&1 | Tee-Object -FilePath ../ci-logs/cargo-check.log
+          if ($LASTEXITCODE -ne 0) { Write-Host '::error::cargo check failed - see the log above (and the ci-logs artifact).'; exit $LASTEXITCODE }
+
+      - name: cargo test (kekenik-core)
+        working-directory: src-tauri
+        run: |
+          $ErrorActionPreference = 'Continue'
+          cargo test -p kekenik-core 2>&1 | Tee-Object -FilePath ../ci-logs/cargo-test.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build the portable exe (tauri build --no-bundle)
+        env:
+          LOW_MEMORY: ${{ inputs.low_memory_hint }}
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $cli = @('--no-bundle', '--target', $env:TARGET)
+          if ($env:LOW_MEMORY -eq 'true') { $cli += @('--features', 'webview2-low-memory') }
+          npm run tauri -- build @cli 2>&1 | Tee-Object -FilePath ci-logs/tauri-build.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Assemble the portable folder and zip
+        id: pack
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          $dirs = @("src-tauri/target/$env:TARGET/release", 'src-tauri/target/release')
+          $exe = $null
+          foreach ($d in $dirs) {
+            if (-not (Test-Path $d)) { continue }
+            $exe = Get-ChildItem -Path $d -Filter 'kekenik-terminal.exe' -File -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $exe) { $exe = Get-ChildItem -Path $d -Filter '*.exe' -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch 'build[-_]script' } | Select-Object -First 1 }
+            if ($exe) { break }
+          }
+          if (-not $exe) { Get-ChildItem -Recurse src-tauri/target -Filter *.exe | Select-Object -First 20 FullName; throw 'Release exe not found.' }
+          Write-Host "Exe: $($exe.FullName) ($([math]::Round($exe.Length / 1MB, 1)) MB)"
+          $name = "Kekenik-Terminal-$env:VERSION-win10-x64-portable"
+          $root = Join-Path 'dist-portable' $name
+          New-Item -ItemType Directory -Force -Path (Join-Path $root 'scripts'), (Join-Path $root 'KekenikData') | Out-Null
+          Copy-Item $exe.FullName (Join-Path $root 'Kekenik Terminal.exe')
+          Copy-Item scripts/windows/*.ps1 (Join-Path $root 'scripts')
+          Copy-Item scripts/windows/README-PORTABLE.txt $root
+          Set-Content -Path (Join-Path $root 'KekenikData/README.txt') -Encoding utf8 -Value 'Settings, workspace, shell-integration scripts and the WebView2 profile are stored in this folder. Delete the whole app folder to remove everything.'
+          $zip = "$name.zip"
+          if (Test-Path $zip) { Remove-Item $zip }
+          Compress-Archive -Path $root -DestinationPath $zip
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          "$hash  $zip" | Set-Content -Path "$zip.sha256" -Encoding ascii
+          Write-Host "SHA256: $hash"
+          "zip=$zip" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Upload portable zip
         uses: actions/upload-artifact@v4
         with:
-          name: kekenik-windows-portable
+          name: kekenik-terminal-portable
           path: |
-            dist-portable/*.zip
-            dist-portable/*.sha256
+            ${{ steps.pack.outputs.zip }}
+            ${{ steps.pack.outputs.zip }}.sha256
           retention-days: 30
-      - name: Upload compiler log on failure
+          if-no-files-found: error
+
+      - name: Upload Cargo.lock (commit it to enable --locked)
+        if: ${{ always() && hashFiles('src-tauri/Cargo.lock') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: cargo-lock
+          path: src-tauri/Cargo.lock
+          retention-days: 30
+
+      - name: Upload build logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: kekenik-cargo-log
-          path: cargo-check.log
-          retention-days: 7
-      - name: Publish release
-        if: inputs.release == true || startsWith(github.ref, 'refs/tags/v')
+          name: ci-logs
+          path: ci-logs/
+          retention-days: 30
+          if-no-files-found: ignore
+
+      - name: Publish GitHub Release
+        if: ${{ github.ref_type == 'tag' || inputs.release }}
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}', steps.ver.outputs.version) }}
+          name: Kekenik Terminal ${{ steps.ver.outputs.version }}
+          generate_release_notes: true
           files: |
-            dist-portable/*.zip
-            dist-portable/*.sha256
+            ${{ steps.pack.outputs.zip }}
+            ${{ steps.pack.outputs.zip }}.sha256
