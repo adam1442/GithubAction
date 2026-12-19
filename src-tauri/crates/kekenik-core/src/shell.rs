@@ -630,14 +630,35 @@ mod tests {
 
     #[test]
     fn cwd_never_returns_the_exe_folder_and_reports_fallbacks() {
-        let tmp = std::env::temp_dir().to_string_lossy().into_owned();
-        let home = std::env::temp_dir().to_string_lossy().into_owned();
-        let r = resolve_cwd_detailed(Some(&tmp), None, Some(&home), false, &[tmp.clone()]);
-        assert_eq!(r.source, "home", "the forbidden request is skipped, home is used");
+        // Two *distinct* real directories: `exe` plays the forbidden exe folder (the request), `home` the user's home.
+        let base = std::env::temp_dir().join(format!("kekenik-cwd-{}", std::process::id()));
+        let exe = base.join("exe");
+        let home = base.join("home");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&exe).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        let exe = exe.to_string_lossy().into_owned();
+        let home = home.to_string_lossy().into_owned();
+
+        // The forbidden request (the exe folder) is skipped: home is used and the call is reported as a degraded fallback.
+        let r = resolve_cwd_detailed(Some(&exe), None, Some(&home), false, &[exe.clone()]);
+        assert_eq!(r.path.as_deref().map(dir_key), Some(dir_key(&home)), "the forbidden request is skipped, home is used");
+        assert_eq!(r.source, "fallback", "a rejected request always resolves as a fallback");
+        assert_ne!(r.path.as_deref().map(dir_key), Some(dir_key(&exe)), "the exe folder is never returned");
+
+        // A relative request is rejected (it would resolve against the app's own working directory): home, reported as fallback.
         let r = resolve_cwd_detailed(Some("rel"), None, Some(&home), false, &[]);
+        assert_eq!(r.path.as_deref().map(dir_key), Some(dir_key(&home)));
         assert_eq!(r.source, "fallback");
-        assert_eq!(resolve_cwd_detailed(None, None, Some(&home), false, &[]).source, "home");
+
+        // No request at all: the home directory, reported as `home`.
+        let r = resolve_cwd_detailed(None, None, Some(&home), false, &[]);
+        assert_eq!(r.path.as_deref().map(dir_key), Some(dir_key(&home)));
+        assert_eq!(r.source, "home");
+
+        // Nothing usable (no home, no profile directory): inherit the parent's working directory.
         assert_eq!(resolve_cwd_detailed(None, None, None, false, &[]), ResolvedCwd { path: None, source: "fallback" });
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
