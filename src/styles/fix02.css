@@ -1,0 +1,4 @@
+.sb-cwd { max-width: min(46vw, 420px); color: var(--text-1); }
+.sb-cwd svg { color: var(--accent-2); flex: none; }
+.sb-cwd bdi { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono, inherit); font-size: 11.5px; unicode-bidi: isolate; }
+.sb-cwd:focus-visible { outline: 2px solid var(--accent-2); outline-offset: -2px; }

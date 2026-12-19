@@ -82,10 +82,19 @@ export function colorTab(ws: Workspace, id: string, color: string | null): Works
   return patchTab(ws, id, (t) => ((t.color ?? null) === color ? t : { ...t, color: color ?? undefined }));
 }
 
-export function duplicateTab(ws: Workspace, id: string): Workspace {
+/** `cwdOf(sourceLeafId)` supplies each pane's live directory so the copy opens where the original is now. */
+export function duplicateTab(ws: Workspace, id: string, cwdOf?: (sourceLeafId: string) => string | undefined): Workspace {
   const src = getTab(ws, id);
   if (!src) return ws;
-  const { root, idMap } = cloneTree(src.root);
+  const cloned = cloneTree(src.root);
+  const idMap = cloned.idMap;
+  let root = cloned.root;
+  if (cwdOf) {
+    for (const [oldId, newId] of idMap) {
+      const cwd = cwdOf(oldId);
+      if (cwd) root = mapLeaf(root, newId, (l) => ({ ...l, cwd }));
+    }
+  }
   const copy: Tab = { ...src, id: uid('t'), root, focusedPaneId: idMap.get(src.focusedPaneId) ?? leaves(root)[0].id, zoomedPaneId: undefined };
   return addTab(ws, copy, ws.tabs.findIndex((t) => t.id === id) + 1);
 }

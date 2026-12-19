@@ -1,9 +1,12 @@
 import type { IDisposable, Terminal } from '@xterm/xterm';
 import { createStore } from '../app/store';
+import { normalizeCwd, parseOsc7, parseOsc99, type CwdContext, type ParsedCwd } from './cwd';
 
 /** Per-pane facts learned from the shell (OSC 7 / 9;9 / 133 / titles). Event-driven: nothing here ever polls. */
 export interface PaneShell {
   cwd: string | null;
+  cwdKind: 'win' | 'wsl';
+  cwdDistro: string | undefined;
   lastExitCode: number | null;
   commandRunning: boolean;
   lastCommandDuration: number | null;
@@ -20,7 +23,7 @@ const finishedListeners = new Set<(e: FinishedEvent) => void>();
 export const onPromptReady = (cb: (e: PromptEvent) => void): (() => void) => { promptListeners.add(cb); return () => promptListeners.delete(cb); };
 export const onCommandFinished = (cb: (e: FinishedEvent) => void): (() => void) => { finishedListeners.add(cb); return () => finishedListeners.delete(cb); };
 
-const blank = (cwd: string | null): PaneShell => ({ cwd, lastExitCode: null, commandRunning: false, lastCommandDuration: null, title: '' });
+const blank = (cwd: string | null): PaneShell => ({ cwd, cwdKind: 'win', cwdDistro: undefined, lastExitCode: null, commandRunning: false, lastCommandDuration: null, title: '' });
 
 function patch(leafId: string, p: Partial<PaneShell>): void {
   const cur = paneShell.get()[leafId] ?? blank(null);
@@ -29,28 +32,29 @@ function patch(leafId: string, p: Partial<PaneShell>): void {
   paneShell.set({ [leafId]: next });
 }
 
-export function setPaneCwd(leafId: string, cwd: string): void { patch(leafId, { cwd }); }
+const cwdListeners = new Set<(leafId: string, cwd: string) => void>();
+/** Fires only when a pane's directory actually changed. */
+export const onPaneCwd = (cb: (leafId: string, cwd: string) => void): (() => void) => { cwdListeners.add(cb); return () => cwdListeners.delete(cb); };
+
+function patchCwd(leafId: string, c: ParsedCwd): void {
+  const cur = paneShell.get()[leafId];
+  if (cur && cur.cwd === c.path && cur.cwdKind === c.kind && cur.cwdDistro === c.distro) return;
+  patch(leafId, { cwd: c.path, cwdKind: c.kind, cwdDistro: c.distro });
+  cwdListeners.forEach((cb) => cb(leafId, c.path));
+}
+
+export function setPaneCwd(leafId: string, cwd: string, ctx?: CwdContext): void {
+  const c = normalizeCwd(cwd, ctx);
+  if (c) patchCwd(leafId, c);
+}
+/** Kind + distro of the pane's directory (needed to translate it for a different shell). */
+export function paneCwdInfo(leafId: string): ParsedCwd | null {
+  const s = paneShell.get()[leafId];
+  return s?.cwd ? { path: s.cwd, kind: s.cwdKind, distro: s.cwdDistro } : null;
+}
 /** The shell went away mid-command: never leave the spinner / typing guard stuck. */
 export const clearRunning = (leafId: string): void => patch(leafId, { commandRunning: false });
 export const paneCwd = (leafId: string): string | null => paneShell.get()[leafId]?.cwd ?? null;
-
-/** `file://host/C:/Users/me/My%20Dir` → `C:\Users\me\My Dir`; `file://host/home/me` → `/home/me`. */
-export function parseOsc7(data: string): string | null {
-  const m = /^file:\/\/[^/]*(\/.*)$/i.exec(data.trim());
-  if (!m) return null;
-  let path: string;
-  try { path = decodeURIComponent(m[1]); } catch { path = m[1]; }
-  const drive = /^\/([A-Za-z]:)(\/.*)?$/.exec(path);
-  return drive ? (drive[1] + (drive[2] ?? '\\')).replace(/\//g, '\\') : path;
-}
-
-/** OSC 9;9;<path> (ConEmu / Windows Terminal). The path may be quoted. */
-export function parseOsc99(data: string): string | null {
-  const m = /^9;(.+)$/.exec(data);
-  if (!m) return null;
-  const p = m[1].trim().replace(/^"(.*)"$/, '$1');
-  return p || null;
-}
 
 /** `A` prompt start · `B` prompt end · `C` command executed · `D[;code]` command finished. */
 export function parseOsc133(data: string): { kind: 'A' | 'B' | 'C' | 'D'; code: number | null } | null {
@@ -59,15 +63,16 @@ export function parseOsc133(data: string): { kind: 'A' | 'B' | 'C' | 'D'; code: 
 }
 
 /** Registers the parser handlers on one xterm instance. Returns a disposable that also forgets the pane. */
-export function attachShellIntegration(term: Terminal, leafId: string, initialCwd: string | null): IDisposable {
-  patch(leafId, { cwd: initialCwd });
+export function attachShellIntegration(term: Terminal, leafId: string, initialCwd: string | null, ctx: CwdContext = {}): IDisposable {
+  patch(leafId, { cwd: null });
+  if (initialCwd) setPaneCwd(leafId, initialCwd, ctx);
   let startedAt = 0;
   const offs: IDisposable[] = [
-    term.parser.registerOscHandler(7, (d) => { const p = parseOsc7(d); if (p) patch(leafId, { cwd: p }); return true; }),
+    term.parser.registerOscHandler(7, (d) => { const p = parseOsc7(d, ctx); if (p) patchCwd(leafId, p); return true; }),
     term.parser.registerOscHandler(9, (d) => {
-      const p = parseOsc99(d);
+      const p = parseOsc99(d, ctx);
       if (p === null) return false; // other OSC 9 flavours (notifications) stay with xterm
-      patch(leafId, { cwd: p });
+      patchCwd(leafId, p);
       return true;
     }),
     term.parser.registerOscHandler(133, (d) => {

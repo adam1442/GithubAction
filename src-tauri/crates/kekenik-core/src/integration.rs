@@ -3,6 +3,9 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+/// Bump together with the `kekenik-script-version` header of the three scripts: an installed copy with another version is replaced.
+pub const SCRIPT_VERSION: u32 = 3;
+
 const PS1: &str = include_str!("../../../../shell-integration/kekenik.ps1");
 const BASH: &str = include_str!("../../../../shell-integration/kekenik.bash");
 const BASHRC: &str = include_str!("../../../../shell-integration/kekenik-bashrc.sh");
@@ -41,6 +44,7 @@ pub fn install(dir: &Path) -> io::Result<IntegrationPaths> {
     write_if_changed(&ps1, PS1)?;
     write_if_changed(&bash, BASH)?;
     write_if_changed(&bashrc, BASHRC)?;
+    write_if_changed(&dir.join(".script-version"), &SCRIPT_VERSION.to_string())?;
     Ok(IntegrationPaths {
         dir: dir.to_path_buf(),
         ps1: ps1.to_string_lossy().into_owned(),
@@ -52,6 +56,24 @@ pub fn install(dir: &Path) -> io::Result<IntegrationPaths> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scripts_carry_the_current_version() {
+        let marker = format!("kekenik-script-version: {SCRIPT_VERSION}");
+        for (name, text) in [("ps1", PS1), ("bash", BASH), ("bashrc", BASHRC)] {
+            assert!(text.lines().take(3).any(|l| l.contains(&marker)), "{name} must declare {marker}");
+        }
+    }
+
+    #[test]
+    fn changed_scripts_are_rewritten() {
+        let dir = std::env::temp_dir().join(format!("kekenik-int-old-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("kekenik.ps1"), "# old broken script").unwrap();
+        let p = install(&dir).unwrap();
+        assert_eq!(fs::read_to_string(&p.ps1).unwrap(), PS1);
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn scripts_are_embedded_and_installable() {

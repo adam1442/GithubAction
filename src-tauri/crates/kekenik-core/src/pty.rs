@@ -136,7 +136,12 @@ impl ExitLog {
         let elapsed = self.started.elapsed();
         let shown = code.map_or("unknown".to_string(), |c| format!("{c} (0x{:08X})", c as u32));
         let pid = self.pid.map_or("?".to_string(), |p| p.to_string());
-        self.log.line(&format!("exit pid={pid} code={shown} after {} ms{}", elapsed.as_millis(), if killed { " (closed by Kekenik)" } else { "" }));
+        if killed {
+            // we kill every shell when the window closes: not a failure
+            self.log.line(&format!("exit pid={pid} closed-by-app after {} ms", elapsed.as_millis()));
+        } else {
+            self.log.line(&format!("exit pid={pid} code={shown} after {} ms", elapsed.as_millis()));
+        }
         if elapsed < EARLY_EXIT && !killed {
             let text = printable_tail(&lock(&self.tail), TAIL_BYTES);
             self.log.block(&format!("process ended within {} s — last output:", EARLY_EXIT.as_secs()), if text.is_empty() { "(no output)" } else { text.as_str() });
@@ -220,6 +225,10 @@ pub struct SpawnSpec {
     pub rows: u16,
     /// Diagnostics log (None = disabled).
     pub log: Option<SpawnLog>,
+    /// Why this PTY exists (restore|default|new-tab|split|duplicate|open-request|cli|recovery) — diagnostics only.
+    pub origin: String,
+    /// Where `cwd` came from (osc|pty_cwd|profile|home|request|fallback) — diagnostics only.
+    pub cwd_source: String,
 }
 
 /// Finds an executable like CreateProcess would: explicit paths are checked as is, bare names are searched in PATH (+ PATHEXT on Windows).
@@ -307,7 +316,7 @@ impl Pty {
         if let Some(l) = &spec.log {
             let mut names: Vec<String> = cmd.iter_full_env_as_str().map(|(k, _)| k.to_string()).collect();
             names.sort_by_key(|n| n.to_ascii_uppercase());
-            l.line(&format!("spawn exe={} args={:?} cwd={:?} conpty={}x{} job_object={}", program.display(), spec.args, spec.cwd, cols, rows, crate::winjob::ENABLED));
+            l.line(&format!("spawn exe={} args={:?} cwd={:?} origin={} cwd_source={} conpty={}x{} job_object={}", program.display(), spec.args, spec.cwd, spec.origin, spec.cwd_source, cols, rows, crate::winjob::ENABLED));
             l.line(&format!("env names ({}): {}", names.len(), names.join(",")));
             let missing = crate::shell::missing_required_env(&names);
             if !missing.is_empty() {
@@ -526,6 +535,7 @@ mod tests {
             cols: 80,
             rows: 24,
             log: None,
+            ..Default::default()
         });
         assert!(String::from_utf8_lossy(&data).contains("hello-Kekenik"));
         assert_eq!(code, Some(3));
@@ -542,6 +552,7 @@ mod tests {
             cols: 80,
             rows: 24,
             log: None,
+            ..Default::default()
         });
         let text = String::from_utf8_lossy(&data);
         assert!(text.contains("line-0-") && text.contains("line-3999-"));
@@ -556,7 +567,7 @@ mod tests {
         let sink: Sink = Arc::new(move |ev| {
             let _ = lock(&tx).send(ev);
         });
-        let pty = Pty::spawn(&SpawnSpec { program: "sleep".into(), args: vec!["30".into()], cwd: None, env: vec![], cols: 80, rows: 24, log: None }, sink).unwrap();
+        let pty = Pty::spawn(&SpawnSpec { program: "sleep".into(), args: vec!["30".into()], cwd: None, env: vec![], cols: 80, rows: 24, log: None, ..Default::default() }, sink).unwrap();
         pty.resize(100, 30);
         pty.kill();
         loop {
@@ -566,7 +577,7 @@ mod tests {
             }
         }
         let sink2: Sink = Arc::new(|_| {});
-        let err = Pty::spawn(&SpawnSpec { program: "definitely-not-a-program-xyz".into(), args: vec![], cwd: None, env: vec![], cols: 80, rows: 24, log: None }, sink2).err().unwrap();
+        let err = Pty::spawn(&SpawnSpec { program: "definitely-not-a-program-xyz".into(), args: vec![], cwd: None, env: vec![], cols: 80, rows: 24, log: None, ..Default::default() }, sink2).err().unwrap();
         assert!(err.starts_with("Executable not found"));
     }
 }

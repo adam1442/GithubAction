@@ -47,10 +47,14 @@ pub struct LaunchInput<'a> {
     pub parent_wslenv: Option<String>,
     /// Stable per-pane UUID exported as `WT_SESSION` (PowerShell modules and many CLIs use it to detect a modern terminal).
     pub session_id: Option<&'a str>,
-    /// `Some` = PowerShell Compatibility Guard active: the script loads the user's profiles itself behind a safe `Import-Module` proxy.
+    /// `Some` = PowerShell Compatibility Guard active: the script loads the user's profiles itself (AST-sanitized copy when they import the WinGet module).
     pub guard: Option<&'a IntegrationPaths>,
     /// `%ProgramFiles%` / `%ProgramW6432%` (used to prefer the installed `pwsh.exe` over the Store alias).
     pub program_files: Vec<String>,
+    /// Folder of the running exe: never a valid start directory (a double-click starts the process there).
+    pub exe_dir: Option<String>,
+    /// `<KekenikData>`; handed to kekenik.ps1 as `KEKENIK_DATA_DIR` (it has no $PSScriptRoot when loaded as text).
+    pub data_dir: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,6 +62,8 @@ pub struct Launch {
     pub program: String,
     pub args: Vec<String>,
     pub cwd: Option<String>,
+    /// `request` (the caller supplied a usable directory), `profile`, `home` or `fallback` (the request was invalid).
+    pub cwd_source: &'static str,
     pub env: Vec<(String, String)>,
 }
 
@@ -142,6 +148,56 @@ fn usable_dir(path: &str, allow_unc: bool) -> Option<String> {
 }
 
 /// First existing, local directory among the candidates, else the home directory, else `None` (inherit).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedCwd {
+    pub path: Option<String>,
+    pub source: &'static str,
+}
+
+fn dir_key(p: &str) -> String {
+    p.trim().replace('/', "\\").to_lowercase().trim_end_matches('\\').to_string()
+}
+
+/// The directory itself or its nearest existing ancestor. Relative paths are rejected (they would resolve against the app's
+/// own working directory); `\\?\` prefixes are stripped; UNC only when allowed.
+pub fn nearest_existing_dir(path: &str, allow_unc: bool) -> Option<String> {
+    let clean = strip_verbatim(path.trim());
+    if clean.is_empty() || (!allow_unc && is_unc(&clean)) || !Path::new(&clean).is_absolute() {
+        return None;
+    }
+    let mut p = Path::new(&clean);
+    loop {
+        if p.is_dir() {
+            return Some(p.to_string_lossy().into_owned());
+        }
+        p = p.parent()?;
+        if p.as_os_str().is_empty() {
+            return None;
+        }
+    }
+}
+
+/// Start directory of a new shell: the request (or its nearest existing ancestor), else the profile's own, else home.
+/// `forbid` (the exe folder) is never returned. `None` only when not even the home directory is usable.
+pub fn resolve_cwd_detailed(requested: Option<&str>, profile_cwd: Option<&str>, home: Option<&str>, allow_unc: bool, forbid: &[String]) -> ResolvedCwd {
+    let usable = |c: &str| -> Option<String> {
+        let found = nearest_existing_dir(&expand_home(c.trim(), home), allow_unc)?;
+        (!forbid.iter().any(|f| dir_key(f) == dir_key(&found))).then_some(found)
+    };
+    let asked = requested.map(str::trim).filter(|c| !c.is_empty());
+    if let Some(dir) = asked.and_then(usable) {
+        return ResolvedCwd { path: Some(dir), source: "request" };
+    }
+    let degraded = asked.is_some();
+    if let Some(dir) = profile_cwd.map(str::trim).filter(|c| !c.is_empty()).and_then(usable) {
+        return ResolvedCwd { path: Some(dir), source: if degraded { "fallback" } else { "profile" } };
+    }
+    match home.and_then(usable) {
+        Some(dir) => ResolvedCwd { path: Some(dir), source: if degraded { "fallback" } else { "home" } },
+        None => ResolvedCwd { path: None, source: "fallback" },
+    }
+}
+
 pub fn resolve_cwd(candidates: &[Option<&str>], home: Option<&str>) -> Option<String> {
     resolve_cwd_with(candidates, home, false)
 }
@@ -194,7 +250,13 @@ fn ps_dot_source(ps1: &str) -> String {
 pub fn build_launch(i: &LaunchInput) -> Launch {
     let p = i.profile;
     let kind = classify(p);
-    let cwd = resolve_cwd_with(&[i.cwd, p.cwd.as_deref()], i.home.as_deref(), kind == ShellKind::Wsl);
+    // a Linux path (`/home/x`, `~`) is only meaningful to wsl.exe's --cd; the process itself still needs a Windows directory
+    let linux_request = kind == ShellKind::Wsl && i.cwd.map(str::trim).is_some_and(|c| c.starts_with('/') || c == "~" || c.starts_with("~/"));
+    let forbid: Vec<String> = i.exe_dir.iter().cloned().collect();
+    let allow_unc = matches!(kind, ShellKind::Wsl | ShellKind::Powershell | ShellKind::Other);
+    let resolved = resolve_cwd_detailed(if linux_request { None } else { i.cwd }, p.cwd.as_deref(), i.home.as_deref(), allow_unc, &forbid);
+    let cwd = resolved.path;
+    let cwd_source = if linux_request { "request" } else { resolved.source };
     let mut args = p.args.clone();
     let mut program = p.command.clone();
     // Only additions: the child inherits the complete parent environment (the spawn path never clears it).
@@ -217,7 +279,7 @@ pub fn build_launch(i: &LaunchInput) -> Launch {
             let no_profile = has_flag(&args, &["-noprofile", "-nop"]);
             if !own_command {
                 match i.guard {
-                    // Guard: no profile by the engine; kekenik.ps1 loads them behind an Import-Module proxy that drops the crashing WinGet module.
+                    // Guard: no profile by the engine; kekenik.ps1 dot-sources them (a sanitized copy only when they import the crashing WinGet module).
                     Some(g) if !no_profile => {
                         if !has_flag(&args, &["-nologo", "-nol"]) {
                             args.push("-NoLogo".to_string());
@@ -229,6 +291,9 @@ pub fn build_launch(i: &LaunchInput) -> Launch {
                         args.push("-Command".to_string());
                         args.push(ps_dot_source(&g.ps1));
                         set(&mut env, "KEKENIK_LOAD_PROFILES", "1");
+                        if let Some(d) = &i.data_dir {
+                            set(&mut env, "KEKENIK_DATA_DIR", d);
+                        }
                         if i.integration.is_none() {
                             set(&mut env, "KEKENIK_NO_OSC", "1");
                         }
@@ -276,10 +341,11 @@ pub fn build_launch(i: &LaunchInput) -> Launch {
             }
         }
         ShellKind::Wsl => {
-            if let Some(dir) = &cwd {
-                if !has_flag(&args, &["--cd"]) {
+            if !has_flag(&args, &["--cd"]) {
+                let wanted = if linux_request { i.cwd.map(|c| c.trim().to_string()) } else { cwd.clone() };
+                if let Some(dir) = wanted {
                     args.push("--cd".to_string());
-                    args.push(dir.clone());
+                    args.push(dir);
                 }
             }
             if let Some(int) = i.integration {
@@ -309,7 +375,7 @@ pub fn build_launch(i: &LaunchInput) -> Launch {
     for (k, v) in i.env {
         set(&mut env, k, v);
     }
-    Launch { program: strip_verbatim(&program), args, cwd, env }
+    Launch { program: strip_verbatim(&program), args, cwd, cwd_source, env }
 }
 
 #[cfg(test)]
@@ -350,6 +416,8 @@ mod tests {
             session_id: Some("11111111-2222-4333-8444-555555555555"),
             guard,
             program_files: vec![],
+            exe_dir: None,
+            data_dir: None,
         })
     }
 
@@ -420,6 +488,8 @@ mod tests {
             session_id: None,
             guard: None,
             program_files: vec![],
+            exe_dir: None,
+            data_dir: None,
         });
         assert_eq!(&l.args[..2], ["-d", "Ubuntu"]);
         assert_eq!(l.args[2], "--cd");
@@ -450,7 +520,7 @@ mod tests {
         let mut p = profile("custom", "x.exe", &[]);
         p.env = Some(HashMap::from([("A".to_string(), "profile".to_string())]));
         let env = HashMap::from([("A".to_string(), "spawn".to_string())]);
-        let l = build_launch(&LaunchInput { profile: &p, cwd: None, env: &env, integration: None, app_version: "1", home: None, parent_wslenv: None, session_id: None, guard: None, program_files: vec![] });
+        let l = build_launch(&LaunchInput { profile: &p, cwd: None, env: &env, integration: None, app_version: "1", home: None, parent_wslenv: None, session_id: None, guard: None, program_files: vec![], exe_dir: None, data_dir: None });
         assert_eq!(get(&l, "A"), Some("spawn"));
     }
 
@@ -546,6 +616,47 @@ mod tests {
         let tmp = std::env::temp_dir().to_string_lossy().into_owned();
         assert_eq!(resolve_cwd(&[Some(r"\\srv\share"), Some(tmp.as_str())], None).as_deref(), Some(tmp.as_str()), "UNC is skipped");
         assert_eq!(resolve_cwd(&[Some("/definitely/not/here")], Some(tmp.as_str())).as_deref(), Some(tmp.as_str()), "falls back to home");
+    }
+
+    #[test]
+    fn cwd_walks_up_to_the_nearest_existing_ancestor() {
+        let tmp = std::env::temp_dir().to_string_lossy().into_owned();
+        let gone = format!("{tmp}{}kekenik-gone{}deeper", std::path::MAIN_SEPARATOR, std::path::MAIN_SEPARATOR);
+        let r = resolve_cwd_detailed(Some(&gone), None, None, false, &[]);
+        assert_eq!((r.source, r.path.as_deref().map(dir_key)), ("request", Some(dir_key(&tmp))));
+        assert_eq!(nearest_existing_dir("relative/dir", false), None);
+        assert_eq!(nearest_existing_dir(".", false), None);
+    }
+
+    #[test]
+    fn cwd_never_returns_the_exe_folder_and_reports_fallbacks() {
+        let tmp = std::env::temp_dir().to_string_lossy().into_owned();
+        let home = std::env::temp_dir().to_string_lossy().into_owned();
+        let r = resolve_cwd_detailed(Some(&tmp), None, Some(&home), false, &[tmp.clone()]);
+        assert_eq!(r.source, "home", "the forbidden request is skipped, home is used");
+        let r = resolve_cwd_detailed(Some("rel"), None, Some(&home), false, &[]);
+        assert_eq!(r.source, "fallback");
+        assert_eq!(resolve_cwd_detailed(None, None, Some(&home), false, &[]).source, "home");
+        assert_eq!(resolve_cwd_detailed(None, None, None, false, &[]), ResolvedCwd { path: None, source: "fallback" });
+    }
+
+    #[test]
+    fn wsl_linux_paths_go_to_dash_dash_cd_only() {
+        let p = profile("wsl", "wsl.exe", &[]);
+        let env = HashMap::new();
+        let l = build_launch(&LaunchInput { profile: &p, cwd: Some("/home/x/proj"), env: &env, integration: None, app_version: "1", home: Some(std::env::temp_dir().to_string_lossy().into_owned()), parent_wslenv: None, session_id: None, guard: None, program_files: vec![], exe_dir: None, data_dir: None });
+        assert_eq!(&l.args[l.args.len() - 2..], ["--cd", "/home/x/proj"]);
+        assert!(l.cwd.is_some(), "wsl.exe itself still gets a real Windows directory");
+    }
+
+    #[test]
+    fn guard_gets_the_data_dir_through_the_environment() {
+        let p = profile("pwsh", "pwsh.exe", &[]);
+        let env = HashMap::new();
+        let g = paths();
+        let l = build_launch(&LaunchInput { profile: &p, cwd: None, env: &env, integration: Some(&g), app_version: "1", home: None, parent_wslenv: None, session_id: None, guard: Some(&g), program_files: vec![], exe_dir: None, data_dir: Some(r"E:\Portabl Software\K\KekenikData".into()) });
+        assert_eq!(get(&l, "KEKENIK_DATA_DIR"), Some(r"E:\Portabl Software\K\KekenikData"));
+        assert_eq!(get(&l, "KEKENIK_LOAD_PROFILES"), Some("1"));
     }
 
     #[test]

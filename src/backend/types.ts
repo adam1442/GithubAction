@@ -29,6 +29,9 @@ export interface SpawnOptions {
   profile?: ProfileDef;
   /** Fix 01 (additive): stable per-pane UUID, exported to the shell as `WT_SESSION`. */
   sessionId?: string;
+  /** Fix 02 (additive, diagnostics only): why this PTY exists (restore|default|new-tab|split|duplicate|open-request|cli|recovery) and where `cwd` came from (osc|pty_cwd|profile|home|request|fallback). */
+  origin?: string;
+  cwdSource?: string;
 }
 
 export interface PtyHandle {
@@ -41,6 +44,8 @@ export interface PtyHandle {
   ack(bytes: number): void;
   kill(): Promise<void>;
   getCwd(): Promise<string | null>;
+  /** Fix 02 (additive): the directory the backend actually started the shell in (validated; may differ from the request). */
+  readonly usedCwd?: string;
 }
 
 export interface GitFileChange {
@@ -127,6 +132,10 @@ export interface Backend {
     dataDir(): Promise<string | null>;
     explorerIntegration: { supported: boolean; status(): Promise<boolean>; set(enabled: boolean): Promise<void> };
     onOpenRequest(cb: (r: { cwd?: string; profileId?: string }) => void): () => void;
+    /** Fix 02 (additive, desktop only): the request of the very first launch (`--cwd` / folder argument), handed over once BEFORE the startup workspace is decided. */
+    takeInitialOpenRequest?(): Promise<{ cwd?: string; profileId?: string } | null>;
+    /** Fix 02 (additive, desktop only): writes `startup: kind=… tabs=…` to the spawn log. */
+    logStartup?(kind: string, tabs: number): void;
     /** Stage 07 (additive, desktop only): path of the running exe (shown next to the Explorer integration switch). */
     exePath?(): Promise<string | null>;
     /** Fix 01 (additive, desktop only): opens `<dataDir>/logs` (or the data folder) in Explorer. */

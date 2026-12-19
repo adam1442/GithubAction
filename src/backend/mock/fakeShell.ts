@@ -2,6 +2,7 @@
 import { cellWidth, c, dim, palette } from './ansi';
 import { bannerText } from './commands/demos';
 import { aliases, commandNames, registry } from './commands';
+import { toMsysPath, toWinPath } from './winPath';
 import { fakeFs, HOME } from './fakeFs';
 import { buildPrompt } from './prompt';
 import type { CmdCtx, InputToken, ProfileKind, ShellHost } from './shellTypes';
@@ -176,8 +177,10 @@ export class FakeShell {
     const p = buildPrompt({ kind: this.kind, cwd: this.cwd, user: this.user, host: this.host, status: this.lastStatus, durationMs: this.lastDuration, leadingBlank: !opts.clear }, this.cols);
     const done = this.cmdDone === null ? '' : `\x1b]133;D;${this.cmdDone}\x07`;
     this.cmdDone = null;
-    const winLike = this.kind === 'pwsh' || this.kind === 'powershell' || this.kind === 'cmd';
-    const cwdSeq = winLike ? `\x1b]9;9;"${this.cwd}"\x07` : `\x1b]7;file://${this.host}${encodeURI(this.cwd)}\x07`;
+    // the same sequences the real integration scripts emit: 9;9 (Windows path) for PowerShell / cmd / Git Bash (+ OSC 7 MSYS path), OSC 7 with the distro as host for WSL
+    const cwdSeq = this.kind === 'wsl'
+      ? `\x1b]7;file://Ubuntu${encodeURI(this.cwd)}\x1b\\`
+      : `${this.kind === 'gitbash' ? `\x1b]7;file://${this.host}${encodeURI(toMsysPath(this.cwd))}\x1b\\` : ''}\x1b]9;9;"${toWinPath(this.cwd)}"\x1b\\`;
     this.write(`${done}${cwdSeq}\x1b]0;${fakeFs.display(this.cwd)}\x07\x1b]133;A\x07${p.text}\x1b]133;B\x07`);
     this.promptWidth = p.width;
     this.curRow = 0;

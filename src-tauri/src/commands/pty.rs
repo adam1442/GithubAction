@@ -25,6 +25,9 @@ pub struct SpawnArgs {
     pub profile: Option<ProfileDef>,
     /// Stable per-pane UUID → `WT_SESSION` (additive, Fix 01).
     pub session_id: Option<String>,
+    /// Fix 02 (diagnostics only): why this PTY exists / where `cwd` came from. Logged, never interpreted.
+    pub origin: Option<String>,
+    pub cwd_source: Option<String>,
 }
 
 fn resolve_profile(st: &Shared, opts: &SpawnArgs) -> Result<ProfileDef, String> {
@@ -59,7 +62,20 @@ fn spawn_pty(st: Shared, opts: SpawnArgs, channel: Channel<InvokeResponseBody>) 
         session_id: Some(&session_id),
         guard: guard_paths,
         program_files,
+        exe_dir: std::env::current_exe().ok().and_then(|p| p.parent().map(|d| shell::strip_verbatim(&d.to_string_lossy()))),
+        data_dir: Some(data.to_string_lossy().into_owned()),
     });
+    let cwd_source = match launch.cwd_source {
+        // the frontend knows whether the directory came from the shell (osc), a restore or an explicit request
+        "request" => opts.cwd_source.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| "request".to_string()),
+        other => other.to_string(),
+    };
+    // the directory that is really used (validated, may differ from the request) goes first on the channel; the pane model stays truthful
+    let linux_cwd = shell::classify(&profile) == ShellKind::Wsl && opts.cwd.as_deref().map(str::trim).is_some_and(|c| c.starts_with('/') || c.starts_with('~'));
+    let used_cwd = if linux_cwd { opts.cwd.clone() } else { launch.cwd.clone() };
+    if let Some(c) = used_cwd {
+        let _ = channel.send(InvokeResponseBody::Json(serde_json::json!({ "cwd": c }).to_string()));
+    }
     let id = st.ptys.new_id();
     let log = if storage::setting_bool(data, "diagnosticsLog", true) { SpawnLog::new(data, &format!("{}#{}", profile.id, id)) } else { None };
     if let Some(l) = &log {
@@ -82,7 +98,7 @@ fn spawn_pty(st: Shared, opts: SpawnArgs, channel: Channel<InvokeResponseBody>) 
         })
     };
     let pty = Pty::spawn(
-        &SpawnSpec { program: launch.program, args: launch.args, cwd: launch.cwd, env: launch.env, cols: opts.cols, rows: opts.rows, log },
+        &SpawnSpec { program: launch.program, args: launch.args, cwd: launch.cwd, env: launch.env, cols: opts.cols, rows: opts.rows, log, origin: opts.origin.clone().unwrap_or_else(|| "unknown".to_string()), cwd_source },
         sink,
     )?;
     st.ptys.insert(id.clone(), Arc::new(pty));
@@ -143,4 +159,13 @@ pub async fn pty_kill(state: State<'_, Shared>, id: String) -> Result<(), String
 #[tauri::command]
 pub async fn pty_cwd(_state: State<'_, Shared>, _id: String) -> Result<Option<String>, String> {
     Ok(None)
+}
+
+/// Fix 02: one line per start in `<data>/logs/spawn.log` — `startup: kind=<clean|restore|openRequest> tabs=<n>`.
+#[tauri::command]
+pub fn log_startup(state: State<'_, Shared>, kind: String, tabs: u32) {
+    let safe: String = kind.chars().filter(|c| c.is_ascii_alphanumeric()).take(16).collect();
+    if let Some(l) = SpawnLog::new(&state.data.path, "app") {
+        l.line(&format!("startup: kind={safe} tabs={tabs}"));
+    }
 }

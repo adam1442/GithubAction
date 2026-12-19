@@ -1,3 +1,4 @@
+# kekenik-script-version: 3
 # Kekenik Terminal — bash shell integration (Git Bash, WSL, MSYS2).
 # Emits OSC 7 / OSC 9;9 (cwd) and OSC 133 (A prompt start, B prompt end, C command executed, D;<code>).
 # Chains with an existing PROMPT_COMMAND / PS0 / PS1 instead of replacing them.
@@ -20,15 +21,31 @@ __kekenik_urlencode() {
   printf '%s' "$out"
 }
 
+# Directory reports: OSC 7 always (WSL: the distro name is the URL host, so the app knows it is a Linux path);
+# Git Bash / MSYS additionally sends OSC 9;9 with the Windows path (`pwd -W`), which wins over the MSYS path of OSC 7.
+__kekenik_report_cwd() {
+  local enc host
+  enc="$(__kekenik_urlencode "$PWD")"
+  if [[ -n "${WSL_DISTRO_NAME:-}" ]]; then
+    printf '\e]7;file://%s%s\e\\' "$WSL_DISTRO_NAME" "$enc"
+    return 0
+  fi
+  host="${HOSTNAME:-localhost}"
+  printf '\e]7;file://%s%s\e\\' "$host" "$enc"
+  if [[ "$PWD" != "${__kekenik_last_pwd:-}" ]]; then   # `pwd -W` forks on MSYS: only recompute after a cd
+    __kekenik_last_pwd="$PWD"
+    __kekenik_win_pwd=
+    local w
+    if w="$(pwd -W 2>/dev/null)" && [[ "$w" == [A-Za-z]:* ]]; then __kekenik_win_pwd="${w//\//\\}"; fi
+  fi
+  if [[ -n "$__kekenik_win_pwd" ]]; then printf '\e]9;9;"%s"\e\\' "$__kekenik_win_pwd"; fi
+}
+
 __kekenik_precmd() {
   local code=$?
   if [[ -z "$__kekenik_first" ]]; then printf '\e]133;D;%s\a' "$code"; fi
   __kekenik_first=
-  if command -v cygpath >/dev/null 2>&1; then
-    printf '\e]9;9;"%s"\a' "$(cygpath -w "$PWD")"          # Git Bash: native Windows path
-  else
-    printf '\e]7;file://%s%s\a' "${HOSTNAME:-localhost}" "$(__kekenik_urlencode "$PWD")"  # WSL / Linux
-  fi
+  __kekenik_report_cwd
   # (re)wrap PS1 with the prompt markers; prompt frameworks may have replaced it since the last prompt
   case "$PS1" in
     *'133;A'*) ;;

@@ -15,7 +15,7 @@ ok('2 light themes (Dawn, Latte)', themes.filter((t) => t.type === 'light').map(
 
 const v1 = migrateSettings({ fontSize: 16, restoreSession: false });
 const r1 = validateSettings(v1);
-ok('v1 payload migrates to v2 and keeps values', r1.value.fontSize === 16 && r1.value.restoreSession === false && r1.value.version === 2 && r1.errors.length === 0);
+ok('v1 payload migrates to v2 and keeps values', r1.value.fontSize === 16 && r1.value.startupMode === 'clean' && r1.value.version === 3 && r1.errors.length === 0);
 const bad = validateSettings({ fontSize: 99, cursorStyle: 'wiggle', nope: 1, highlight: { intensity: 'loud', categories: { errors: 'yes' } } });
 ok('invalid values rejected with issues and defaults kept', bad.errors.length === 5 && bad.value.fontSize === defaultSettings.fontSize);
 ok('highlight defaults: persian off, rest on', !defaultSettings.highlight.categories.persian && defaultSettings.highlight.categories.errors);

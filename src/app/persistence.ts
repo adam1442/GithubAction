@@ -23,6 +23,11 @@ export async function restoreWorkspace(backend: Backend): Promise<{ ws: Workspac
   return null;
 }
 
+/** Overwrites the stored workspace (clean startup: the previous session must never come back). No scrollback. */
+export async function saveWorkspaceNow(backend: Backend, ws: Workspace): Promise<void> {
+  await backend.storage.save('workspace', JSON.stringify(toFile(ws)));
+}
+
 /** Debounced (500 ms) save, armed only by actual changes; flushed on page hide. No timers while idle. */
 export function installPersistence(backend: Backend, controller: WorkspaceController): void {
   let timer: ReturnType<typeof setTimeout> | undefined;

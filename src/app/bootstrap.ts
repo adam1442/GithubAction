@@ -1,7 +1,6 @@
 import { render, h } from 'preact';
 import { getBackend } from '../backend';
 import { mockWindowStore } from '../backend/mock/mockWindow';
-import { addTab, createTab, emptyWorkspace } from '../layout/workspace';
 import { installRuntime } from '../theme/runtime';
 import { App } from '../ui/App';
 import { newTab } from './actions';
@@ -14,10 +13,12 @@ import { installErrorToasts } from './errors';
 import { markOnce } from './perf';
 import { preloadLazyChunks } from './preload';
 import { installVisibility } from './visibility';
-import { installDesktop } from './desktop';
+import { installDesktop, requestProfileId } from './desktop';
 import { onPromptReady } from '../terminal/shellIntegration';
 import { installGlobalKeybindings } from './keybindings';
-import { installPersistence, restoreWorkspace } from './persistence';
+import { installPersistence, restoreWorkspace, saveWorkspaceNow } from './persistence';
+import { decideStartupWorkspace } from './startup';
+import { markLeaves } from './spawnCwd';
 import { initProfiles } from './profiles';
 import { initSettings } from './settings';
 import { installWindowChrome } from './windowChrome';
@@ -62,11 +63,16 @@ export async function bootstrap(): Promise<void> {
   registerGitCommands();
   installGlobalKeybindings();
 
+  // strictly ordered: settings are loaded (above) → the first-launch request is taken → startup is decided → only then tabs exist
   const { settings, defaultProfileId } = appStore.get();
-  const restored = settings.restoreSession ? await restoreWorkspace(backend) : null;
-  if (restored && settings.restoreScrollback) controller.setRestore(restored.scrollback);
-  const workspace = restored?.ws ?? addTab(emptyWorkspace, createTab(defaultProfileId));
-  appStore.set({ workspace, ready: true });
+  const openRequest = (await backend.system.takeInitialOpenRequest?.()) ?? null;
+  const saved = settings.startupMode === 'restore' ? await restoreWorkspace(backend) : null;
+  const decision = decideStartupWorkspace({ settings, saved, openRequest, defaultProfileId, resolveProfileId: (w) => requestProfileId(w) ?? defaultProfileId });
+  for (const c of decision.created) markLeaves([c.leafId], c.origin, c.cwdSource);
+  if (decision.scrollback) controller.setRestore(decision.scrollback);
+  appStore.set({ workspace: decision.workspace, ready: true });
+  if (decision.discardSaved) await saveWorkspaceNow(backend, decision.workspace);
+  backend.system.logStartup?.(decision.kind, decision.workspace.tabs.length);
   controller.start();
   installGit(backend);
   installDesktop(backend);

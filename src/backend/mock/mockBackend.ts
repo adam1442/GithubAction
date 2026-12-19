@@ -1,12 +1,13 @@
+import { fromWinPath } from './winPath';
 import { createStorageAdapter } from '../storage';
 import type { Backend, ProfileDef } from '../types';
 import { gitBranches, gitCheckout, gitCommit, gitDiff, gitLog, gitShow, gitStage, gitStatus, gitUnstage, repoRootFor, REPO_ROOT } from './fakeGit';
 
-const needRepo = (cwd: string): void => { if (!repoRootFor(cwd)) throw new Error('Not a git repository'); };
+const needRepo = (cwd: string): void => { if (!repoRootFor(fromWinPath(cwd))) throw new Error('Not a git repository'); };
 import { MockPty } from './mockPty';
 import { mockWindow } from './mockWindow';
 
-const PROFILES: ProfileDef[] = [
+export const PROFILES: ProfileDef[] = [
   { id: 'pwsh', name: 'PowerShell 7', kind: 'pwsh', command: 'C:\\Program Files\\PowerShell\\7\\pwsh.exe', args: ['-NoLogo'], icon: 'terminal', color: '#6ea8ff', detected: true },
   { id: 'powershell', name: 'Windows PowerShell', kind: 'powershell', command: 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', args: ['-NoLogo'], icon: 'terminal', color: '#5ce1e6', detected: true },
   { id: 'cmd', name: 'Command Prompt', kind: 'cmd', command: 'C:\\Windows\\System32\\cmd.exe', args: [], icon: 'terminalSquare', color: '#c9d1ef', detected: true },
@@ -29,7 +30,7 @@ export function createMockBackend(): Backend {
       return new MockPty(profile, o.cols, o.rows, o.cwd ?? REPO_ROOT);
     },
     git: {
-      async status(cwd, opts) { return gitStatus(cwd, opts); },
+      async status(cwd, opts) { return gitStatus(fromWinPath(cwd), opts); },
       async branches(cwd) { needRepo(cwd); return gitBranches(); },
       async log(cwd, limit, opts) { needRepo(cwd); return gitLog(limit, opts?.all); },
       async diff(cwd, path, staged, opts) { needRepo(cwd); return gitDiff(path, staged, { context: opts?.context }); },

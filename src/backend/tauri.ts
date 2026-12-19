@@ -54,11 +54,17 @@ async function spawnPty(o: SpawnOptions): Promise<PtyHandle> {
   let exited = false;
   let exitCode: number | null = null;
 
+  let usedCwd: string | undefined;
   channel.onmessage = (m) => {
     const bytes = toBytes(m);
     if (bytes) {
       if (dataCbs.size === 0) backlog.push(bytes);
       else for (const cb of [...dataCbs]) cb(bytes);
+      return;
+    }
+    if (m && typeof m === 'object' && 'cwd' in m) {
+      const c = (m as { cwd: unknown }).cwd;
+      if (typeof c === 'string') usedCwd = c;
       return;
     }
     if (m && typeof m === 'object' && 'exit' in m) {
@@ -72,7 +78,7 @@ async function spawnPty(o: SpawnOptions): Promise<PtyHandle> {
   };
 
   const id = await call<string>('pty_spawn', {
-    opts: { profileId: o.profileId, cwd: o.cwd, cols: o.cols, rows: o.rows, env: o.env, profile: o.profile },
+    opts: { profileId: o.profileId, cwd: o.cwd, cols: o.cols, rows: o.rows, env: o.env, profile: o.profile, sessionId: o.sessionId, origin: o.origin, cwdSource: o.cwdSource },
     onEvent: channel,
   });
 
@@ -109,6 +115,7 @@ async function spawnPty(o: SpawnOptions): Promise<PtyHandle> {
 
   return {
     id,
+    get usedCwd() { return usedCwd; },
     onData(cb) {
       dataCbs.add(cb);
       if (backlog.length) {
@@ -154,7 +161,6 @@ async function spawnPty(o: SpawnOptions): Promise<PtyHandle> {
   };
 }
 
-let initialRequestTaken = false;
 
 export function createTauriBackend(): Backend {
   return {
@@ -205,15 +211,10 @@ export function createTauriBackend(): Backend {
         status: () => call<boolean>('explorer_status'),
         set: (enabled) => call<void>('explorer_set', { enabled }),
       },
-      onOpenRequest(cb) {
-        const off = subscribe<{ cwd?: string; profileId?: string }>('open-request', cb);
-        // the very first launch (Explorer → "Open Kekenik Terminal here") is handed over exactly once
-        if (!initialRequestTaken) {
-          initialRequestTaken = true;
-          void call<{ cwd?: string; profileId?: string } | null>('take_initial_open_request').then((r) => { if (r) cb(r); }).catch(() => undefined);
-        }
-        return off;
-      },
+      onOpenRequest(cb) { return subscribe<{ cwd?: string; profileId?: string }>('open-request', cb); },
+      // the first launch's request is taken before the startup workspace is decided (never as a late extra tab)
+      takeInitialOpenRequest: () => call<{ cwd?: string; profileId?: string } | null>('take_initial_open_request').catch(() => null),
+      logStartup: (kind, tabs) => { void call<void>('log_startup', { kind, tabs }).catch(() => undefined); },
       onFileDrop(cb) {
         let off: (() => void) | null = null;
         let dead = false;

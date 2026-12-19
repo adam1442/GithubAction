@@ -2,16 +2,17 @@
 import assert from 'node:assert/strict';
 import { unifiedDiff } from '../src/backend/mock/fakeDiff';
 import { gitCommit, gitDiff, gitLog, gitStage, gitStatus, gitUnstage, REPO_ROOT } from '../src/backend/mock/fakeGit';
-import { parseOsc133, parseOsc7, parseOsc99 } from '../src/terminal/shellIntegration';
+import { parseOsc133 } from '../src/terminal/shellIntegration';
+import { parseOsc7, parseOsc99 } from '../src/terminal/cwd';
 import { buildRows, parseDiff, wordDiff } from '../src/ui/git/diffModel';
 import { layoutGraph } from '../src/ui/git/graph';
 
 const ok = (name: string) => process.stdout.write(`  ok  ${name}\n`);
 
-assert.equal(parseOsc7('file://PC/C:/Users/me/My%20Dir'), 'C:\\Users\\me\\My Dir');
-assert.equal(parseOsc7('file://host/home/me/%D8%A7%D8%B3%D9%86%D8%A7%D8%AF'), '/home/me/اسناد');
+assert.equal(parseOsc7('file://PC/C:/Users/me/My%20Dir')?.path, 'C:\\Users\\me\\My Dir');
+assert.equal(parseOsc7('file://host/home/me/%D8%A7%D8%B3%D9%86%D8%A7%D8%AF')?.path, '/home/me/اسناد');
 assert.equal(parseOsc7('nonsense'), null);
-assert.equal(parseOsc99('9;"C:\\Users\\me\\a b"'), 'C:\\Users\\me\\a b');
+assert.equal(parseOsc99('9;"C:\\Users\\me\\a b"')?.path, 'C:\\Users\\me\\a b');
 assert.equal(parseOsc99('4;1;50'), null);
 assert.deepEqual(parseOsc133('D;130'), { kind: 'D', code: 130 });
 assert.deepEqual(parseOsc133('D'), { kind: 'D', code: null });

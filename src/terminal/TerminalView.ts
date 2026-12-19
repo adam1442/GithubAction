@@ -1,4 +1,6 @@
 import { attachShellIntegration, clearRunning, paneCwd, paneShell, setPaneCwd } from './shellIntegration';
+import { cwdProfileKind, wslDistroOf, type CwdContext } from './cwd';
+import { takeLeafMeta } from '../app/spawnCwd';
 import { flavorOf, formatDrop } from './dropPaths';
 import type { Backend, ProfileDef, PtyHandle } from '../backend/types';
 import { runCommand } from '../app/commands';
@@ -145,7 +147,7 @@ export class TerminalView {
     this.bag.add(term.onData((d) => this.onInput(d)));
     this.bag.add(term.onBinary((d) => this.pty?.write(Uint8Array.from(d, (ch) => ch.charCodeAt(0)))));
     this.bag.add(term.onTitleChange((t) => this.o.onTitle(t)));
-    this.bag.add(attachShellIntegration(term, this.o.leafId, this.o.cwd ?? null));
+    this.bag.add(attachShellIntegration(term, this.o.leafId, this.o.cwd ?? null, this.cwdContext()));
     this.bag.add(term.onBell(() => this.ring()));
     this.bag.add(term.onResize(({ cols, rows }) => { this.pty?.resize(cols, rows); this.o.onResize(cols, rows); }));
     term.attachCustomKeyEventHandler((e) => this.handleKey(e));
@@ -250,12 +252,25 @@ export class TerminalView {
     this.pty?.write(data);
   }
 
+  private spawns = 0;
+
+  private cwdContext(): CwdContext {
+    return { profileKind: cwdProfileKind(this.o.profile), wslDistro: wslDistroOf(this.o.profile.args) };
+  }
+
   private async startSession(): Promise<void> {
     const { term } = this.bundle;
     const { profile } = this.o;
+    // the shell starts at the pane's real laid-out size (prompts with right-aligned segments are rendered once, correctly)
+    const size = await this.bundle.fittedSize();
+    if (this.disposed) return;
+    const meta = this.spawns++ === 0 ? takeLeafMeta(this.o.leafId) : null;
+    const live = meta ? null : paneCwd(this.o.leafId); // a restarted shell resumes in the directory the pane was last seen in
+    const cwd = live ?? (this.o.cwd || appStore.get().settings.startDirectory || undefined);
+    const cwdSource = live ? 'osc' : cwd ? (this.o.cwd ? meta?.cwdSource ?? 'request' : 'profile') : 'profile';
     let pty: PtyHandle;
     try {
-      pty = await this.o.backend.spawn({ profileId: profile.id, profile: this.guardForced ? { ...profile, guardOverride: true } : profile, sessionId: this.sessionId, cwd: this.o.cwd || appStore.get().settings.startDirectory || undefined, cols: term.cols, rows: term.rows });
+      pty = await this.o.backend.spawn({ profileId: profile.id, profile: this.guardForced ? { ...profile, guardOverride: true } : profile, sessionId: this.sessionId, cwd, cwdSource, origin: meta?.origin ?? 'recovery', cols: size.cols, rows: size.rows });
     } catch (err) {
       if (!this.disposed) this.showSpawnError(err);
       return;
@@ -264,7 +279,8 @@ export class TerminalView {
     if (this.disposed) { void pty.kill(); return; }
     this.pty = pty;
     counters.ptys++;
-    if (!paneCwd(this.o.leafId)) void pty.getCwd().then((cwd) => { if (cwd && !this.disposed) setPaneCwd(this.o.leafId, cwd); }, () => undefined);
+    if (pty.usedCwd) setPaneCwd(this.o.leafId, pty.usedCwd, this.cwdContext()); // what the backend really used (validated, may differ from the request)
+    else if (!paneCwd(this.o.leafId)) void pty.getCwd().then((c) => { if (c && !this.disposed) setPaneCwd(this.o.leafId, c, this.cwdContext()); }, () => undefined);
     this.exited = false;
     this.spawnedAt = performance.now();
     this.tail = isPowerShell(profile) ? new OutputTail() : null;

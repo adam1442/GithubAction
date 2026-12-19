@@ -1,6 +1,7 @@
 import { fakeFs } from './fakeFs';
 import type { ProfileDef, PtyHandle } from '../types';
 import { FakeShell } from './fakeShell';
+import { fromWinPath } from './winPath';
 
 /** Backend contract: the producer pauses when un-acked output exceeds this. */
 export const FLOW_LIMIT = 128 * 1024;
@@ -21,7 +22,10 @@ export class MockPty implements PtyHandle {
 
   constructor(profile: ProfileDef, cols: number, rows: number, cwd?: string) {
     this.shell = new FakeShell({ write: (s) => this.emit(s), exit: (code) => this.finish(code), drain: () => this.drain() }, profile.kind, cols, rows);
-    if (cwd && fakeFs.list(cwd)) this.shell.cwd = cwd;
+    // like the real backend: an unknown directory falls back to its nearest existing ancestor
+    let dir = cwd ? fromWinPath(cwd) : '';
+    while (dir.length > 1 && !fakeFs.list(dir)) dir = dir.slice(0, dir.lastIndexOf('/')) || '/';
+    if (dir && fakeFs.list(dir)) this.shell.cwd = dir;
     setTimeout(() => this.shell.start(), 0); // one-shot: lets the caller subscribe first
   }
 

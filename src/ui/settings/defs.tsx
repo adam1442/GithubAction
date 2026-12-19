@@ -8,6 +8,7 @@ import { globalTheme } from '../../theme/themeStore';
 import { ColorField } from './ColorPicker';
 import { Segmented, Select, Slider, Stepper, Switch, TextInput } from './controls';
 import { runCommand } from '../../app/commands';
+import { flushSettings } from '../../app/settings';
 import { ExplorerIntegrationControl } from './ExplorerRow';
 
 export type SectionId = 'general' | 'appearance' | 'themes' | 'terminal' | 'persian' | 'colorful' | 'git' | 'profiles' | 'keybindings' | 'advanced' | 'about';
@@ -82,10 +83,10 @@ export function buildDefs(c: DefCtx): Def[] {
     // ───────── General
     d({ id: 'defaultProfile', section: 'general', title: 'Default profile', desc: 'Opened by new tabs and the + button.', keywords: 'shell startup',
       render: () => <Select label="Default profile" value={c.defaultProfileId} options={profiles.map((p) => ({ value: p.id, label: p.name }))} onChange={(v) => { setDefaultProfile(v); set({ profileId: v }); }} /> }),
-    d({ id: 'restoreSession', section: 'general', title: 'Restore session', desc: 'Reopen your tabs and panes when the app starts.', keywords: 'startup workspace',
-      render: () => <Switch label="Restore session" on={s.restoreSession} onChange={(v) => set({ restoreSession: v })} /> }),
+    d({ id: 'startupMode', section: 'general', title: 'On startup', desc: 'Clean opens one new tab in your default profile. Restore reopens the tabs and panes you had.', keywords: 'startup session restore clean fresh workspace tabs',
+      render: () => <Select label="On startup" value={s.startupMode} options={[{ value: 'clean', label: 'Open a clean session' }, { value: 'restore', label: 'Restore previous session' }]} onChange={(v) => { set({ startupMode: v }); flushSettings(); }} /> }),
     d({ id: 'restoreScrollback', section: 'general', title: 'Restore scrollback', desc: 'Also bring back the last 500 lines of every pane.', keywords: 'history',
-      render: () => <Switch label="Restore scrollback" on={s.restoreScrollback} onChange={(v) => set({ restoreScrollback: v })} />, disabled: !s.restoreSession }),
+      render: () => <Switch label="Restore scrollback" on={s.restoreScrollback} onChange={(v) => set({ restoreScrollback: v })} />, disabled: s.startupMode !== 'restore' }),
     d({ id: 'confirmClose', section: 'general', title: 'Confirm on close', desc: 'Ask before closing a window with running processes.', keywords: 'quit exit warning',
       render: () => <Switch label="Confirm on close" on={s.confirmClose} onChange={(v) => set({ confirmClose: v })} />, note: c.web ? 'Enforced by the desktop app; the web preview has no real processes.' : undefined }),
     d({ id: 'shellIntegration', section: 'general', title: 'Shell integration', desc: 'Lets PowerShell, cmd and bash report their folder and command status (Git info, tab titles). Applies to new sessions.', keywords: 'osc 133 prompt cwd powershell bash zsh',
@@ -96,6 +97,12 @@ export function buildDefs(c: DefCtx): Def[] {
       render: () => <Switch label="Repair Explorer entry after moving the app" on={s.explorerAutoRepair && !c.web} disabled={c.web} onChange={(v) => set({ explorerAutoRepair: v })} />, disabled: c.web }),
     d({ id: 'startDirectory', section: 'general', title: 'Start directory', desc: 'Working directory for new sessions. Empty = the profile’s own.', keywords: 'cwd folder path home',
       render: () => <TextInput label="Start directory" mono value={s.startDirectory} placeholder="e.g. C:\Projects or ~" onChange={(v) => set({ startDirectory: v })} width={280} /> }),
+    d({ id: 'newTabDirectory', section: 'general', title: 'New tab directory', desc: 'Where new tabs, splits and the + menu start. Explorer “open here” requests always win.', keywords: 'cwd current directory inherit split duplicate home',
+      render: () => <Select label="New tab directory" value={s.newTabDirectory} options={[{ value: 'inherit', label: 'Current directory of the focused pane' }, { value: 'profile', label: 'Profile starting directory' }, { value: 'home', label: 'Home folder' }]} onChange={(v) => set({ newTabDirectory: v })} /> }),
+    d({ id: 'showCwdInStatusBar', section: 'general', title: 'Show directory in status bar', desc: 'A compact breadcrumb of the focused pane’s folder. Click it to copy the full path.', keywords: 'cwd path breadcrumb chip',
+      render: () => <Switch label="Show directory in status bar" on={s.showCwdInStatusBar} onChange={(v) => set({ showCwdInStatusBar: v })} /> }),
+    d({ id: 'tabTitleFromCwd', section: 'general', title: 'Tab title from directory', desc: 'When the shell sets no title, name the tab after the current folder.', keywords: 'tab title folder name',
+      render: () => <Switch label="Tab title from directory" on={s.tabTitleFromCwd} onChange={(v) => set({ tabTitleFromCwd: v })} /> }),
     d({ id: 'language', section: 'general', title: 'Language', desc: 'Interface language. More languages will follow.', keywords: 'locale',
       render: () => <Select label="Language" value="en" disabled options={[{ value: 'en', label: 'English' }]} onChange={() => undefined} width={180} /> }),
     d({ id: 'updates', section: 'general', title: 'Updates', desc: 'Check whether a newer version is available.', keywords: 'upgrade version',
@@ -167,7 +174,7 @@ export function buildDefs(c: DefCtx): Def[] {
       ) }),
     d({ id: 'screenReaderMode', section: 'terminal', title: 'Screen reader support', desc: 'Exposes terminal output to assistive technology. Adds DOM overhead, so keep it off unless you use a screen reader.', keywords: 'accessibility aria narrator nvda a11y',
       render: () => <Switch label="Screen reader support" on={s.screenReaderMode} onChange={(v) => set({ screenReaderMode: v })} /> }),
-    d({ id: 'guardWinGetCommandNotFound', section: 'terminal', title: 'PowerShell compatibility guard', desc: 'Prevents a known crash of PowerShell 7 caused by the WinGet “command not found” suggestions module. Your profile still loads normally; only that module is skipped. Auto behaves like On. Applies to new sessions.', keywords: 'powershell pwsh winget crash command not found suggestions profile module 800706BA',
+    d({ id: 'guardWinGetCommandNotFound', section: 'terminal', title: 'PowerShell compatibility guard', desc: 'Skips only the WinGet/PowerToys ‘command not found’ module line in your PowerShell profile to avoid a crash; everything else in your profile loads normally. Auto behaves like On. Applies to new sessions.', keywords: 'powershell pwsh winget crash command not found suggestions profile module 800706BA',
       disabled: c.web, note: c.web ? 'Desktop app only.' : undefined,
       render: () => <Segmented label="PowerShell compatibility guard" value={s.guardWinGetCommandNotFound} disabled={c.web} onChange={(v) => set({ guardWinGetCommandNotFound: v })} options={[{ value: 'auto', label: 'Auto' }, { value: 'on', label: 'On' }, { value: 'off', label: 'Off' }]} /> }),
     d({ id: 'scrollSensitivity', section: 'terminal', title: 'Scroll sensitivity', desc: 'Mouse-wheel speed multiplier.', keywords: 'wheel speed',

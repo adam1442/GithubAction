@@ -2,7 +2,8 @@ import { deriveUi, type Theme } from '../theme/themes';
 import { isColor } from '../theme/color';
 
 /** Current on-disk settings version. Bump + add a migration step below when the shape changes. */
-export const SETTINGS_VERSION = 2;
+export const SETTINGS_VERSION = 3;
+export type NewTabDirectory = 'inherit' | 'profile' | 'home';
 
 export const HL_CATEGORIES = ['errors', 'warnings', 'success', 'urls', 'paths', 'numbers', 'hashes', 'timestamps', 'ips', 'strings', 'flags', 'jsonKeys', 'envVars', 'http', 'diff', 'persian'] as const;
 export type HlCategory = (typeof HL_CATEGORIES)[number];
@@ -23,10 +24,15 @@ export interface Settings {
   onboarded: boolean;
   // General
   profileId?: string;
-  restoreSession: boolean;
+  /** What the app opens at startup. `clean` = one fresh tab (default); `restore` = the previous tabs and panes. */
+  startupMode: 'clean' | 'restore';
   restoreScrollback: boolean;
   confirmClose: boolean;
   startDirectory: string;
+  /** Where New tab / the + menu start: the focused pane's directory, the profile's own, or home. */
+  newTabDirectory: NewTabDirectory;
+  tabTitleFromCwd: boolean;
+  showCwdInStatusBar: boolean;
   language: 'en';
   // Appearance
   themeId: string;
@@ -119,10 +125,13 @@ export interface Settings {
 export const defaultSettings: Settings = {
   version: SETTINGS_VERSION,
   onboarded: false,
-  restoreSession: true,
+  startupMode: 'clean',
   restoreScrollback: false,
   confirmClose: true,
   startDirectory: '',
+  newTabDirectory: 'inherit',
+  tabTitleFromCwd: true,
+  showCwdInStatusBar: true,
   language: 'en',
   themeId: 'kekenik-midnight',
   customThemes: [],
@@ -211,7 +220,7 @@ type Field =
 type ScalarKey = Exclude<keyof Settings, 'highlight' | 'keybindings' | 'customThemes' | 'version' | 'profileId'>;
 
 export const FIELDS: Record<ScalarKey, Field> = {
-  onboarded: { t: 'bool' }, restoreSession: { t: 'bool' }, restoreScrollback: { t: 'bool' }, confirmClose: { t: 'bool' },
+  onboarded: { t: 'bool' }, startupMode: { t: 'enum', v: ['clean', 'restore'] }, newTabDirectory: { t: 'enum', v: ['inherit', 'profile', 'home'] }, tabTitleFromCwd: { t: 'bool' }, showCwdInStatusBar: { t: 'bool' }, restoreScrollback: { t: 'bool' }, confirmClose: { t: 'bool' },
   startDirectory: { t: 'str', max: 500 }, language: { t: 'enum', v: ['en'] },
   themeId: { t: 'str', max: 80 }, density: { t: 'enum', v: ['comfortable', 'compact'] },
   fontFamily: { t: 'str', max: 200 }, fontSize: { t: 'num', min: 9, max: 28, int: true },
@@ -278,6 +287,11 @@ export function hydrateTheme(raw: unknown): Theme | null {
 const MIGRATIONS: Record<number, (r: Record<string, unknown>) => Record<string, unknown>> = {
   // v1 (Stage 02: fontSize, restore*, showPaneTitles, unfocusedOpacity, altDigitTabs, profileId) → v2 (Stage 03: full schema). All v1 keys keep their names.
   1: (r) => ({ ...r, version: 2 }),
+  // v2 → v3 (Fix 02): the boolean `restoreSession` became the select `startupMode`; the user's choice is carried over, never flipped.
+  2: (r) => {
+    const { restoreSession, ...rest } = r;
+    return { ...rest, version: 3, ...(typeof restoreSession === 'boolean' ? { startupMode: restoreSession ? 'restore' : 'clean' } : {}) };
+  },
 };
 
 export function migrateSettings(raw: unknown): Record<string, unknown> {

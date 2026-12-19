@@ -19,6 +19,10 @@ export interface CreateTerminalOptions {
   onWebglLost(): void;
 }
 
+/** Last size any pane was fitted to: background tabs (not laid out yet) spawn their shell at this size. */
+let lastFitted: { cols: number; rows: number } | null = null;
+const fitWaiters = new Set<() => void>();
+
 export interface TerminalBundle {
   term: Terminal;
   fit: FitAddon;
@@ -26,6 +30,8 @@ export interface TerminalBundle {
   serialize: SerializeAddon;
   /** Coalesced, event-driven fit (never perpetual). */
   scheduleFit(): void;
+  /** Resolves with the pane's real laid-out size (first successful fit). Hidden panes borrow the window's last fitted size. */
+  fittedSize(timeoutMs?: number): Promise<{ cols: number; rows: number }>;
   fitNow(): void;
   hasWebgl(): boolean;
   setRenderer(mode: Settings['renderer']): void;
@@ -99,13 +105,19 @@ export async function createTerminal(container: HTMLElement, o: CreateTerminalOp
   };
 
   let raf = 0;
+  let fitted = false;
   const fitNow = () => {
     raf = 0;
     if (disposed || container.offsetWidth === 0 || container.offsetHeight === 0) return; // hidden: keep the last geometry
     try {
       const dims = fit.proposeDimensions();
       // tiny panes keep their last geometry instead of collapsing to a 1-column terminal
-      if (dims && dims.cols >= 2 && dims.rows >= 1) fit.fit();
+      if (dims && dims.cols >= 2 && dims.rows >= 1) {
+        fit.fit();
+        fitted = true;
+        lastFitted = { cols: term.cols, rows: term.rows };
+        [...fitWaiters].forEach((w) => w());
+      }
     } catch { /* container detached */ }
   };
   const scheduleFit = () => { if (!raf && !disposed) raf = requestAnimationFrame(fitNow); };
@@ -126,6 +138,23 @@ export async function createTerminal(container: HTMLElement, o: CreateTerminalOp
 
   return {
     term, fit, search, serialize, scheduleFit, fitNow,
+    fittedSize(timeoutMs = 400) {
+      const hidden = (): boolean => container.offsetWidth === 0 || container.offsetHeight === 0;
+      const ready = (): { cols: number; rows: number } | null => {
+        if (fitted) return { cols: term.cols, rows: term.rows };
+        if (hidden() && lastFitted) { term.resize(lastFitted.cols, lastFitted.rows); return lastFitted; }
+        return null;
+      };
+      const now = ready();
+      if (now) return Promise.resolve(now);
+      return new Promise((resolve) => {
+        const done = (): void => { window.clearTimeout(timer); fitWaiters.delete(check); resolve(ready() ?? { cols: term.cols, rows: term.rows }); };
+        const check = (): void => { if (ready()) done(); };
+        const timer = window.setTimeout(done, timeoutMs);
+        fitWaiters.add(check);
+        scheduleFit();
+      });
+    },
     hasWebgl: () => webgl !== null,
     setRenderer(mode) {
       rendererMode = mode;

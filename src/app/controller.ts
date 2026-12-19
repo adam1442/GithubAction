@@ -1,9 +1,12 @@
 import type { Backend, ProfileDef } from '../backend/types';
 import { TabView, type TabViewHost } from '../layout/TabView';
-import { leaves, makeLeaf, autoDir, type Dir, type Edge } from '../layout/paneTree';
+import { findLeaf, leaves, makeLeaf, autoDir, type Dir, type Edge } from '../layout/paneTree';
 import { activeTab, closePane, focusPane, movePane, resizeSplit, setLeafCwd, setLeafTitle, splitPane, swapPanes, toggleZoom, type Workspace } from '../layout/workspace';
 import type { TerminalView } from '../terminal/TerminalView';
+import { onPaneCwd, paneShell } from '../terminal/shellIntegration';
+import { lastSegment } from '../terminal/cwd';
 import { profileOrDefault } from './profiles';
+import { leafCwdInfo, markLeaves } from './spawnCwd';
 import { appStore, type Settings } from './store';
 
 /** Owns one TabView per *visited* tab (tabs restored from disk are created lazily on first activation) and syncs them from the store. */
@@ -17,6 +20,15 @@ export class WorkspaceController implements TabViewHost {
   setRestore(map: Record<string, string>): void { this.restore = new Map(Object.entries(map)); }
 
   start(): void {
+    // the shell's reported directory is mirrored into the workspace (session restore) and may name the tab
+    onPaneCwd((leafId, cwd) => {
+      const tab = appStore.get().workspace.tabs.find((t) => leaves(t.root).some((l) => l.id === leafId));
+      if (!tab) return;
+      this.mut((w) => setLeafCwd(w, tab.id, leafId, cwd));
+      if (appStore.get().settings.tabTitleFromCwd && !findLeaf(tab.root, leafId)?.title && !paneShell.get()[leafId]?.title) {
+        this.mut((w) => setLeafTitle(w, tab.id, leafId, lastSegment(cwd)));
+      }
+    });
     appStore.subscribe((s, p) => { if (s.workspace !== p.workspace || s.profiles !== p.profiles || s.settings !== p.settings) this.sync(); });
     this.sync();
   }
@@ -87,7 +99,9 @@ export class WorkspaceController implements TabViewHost {
     if (!tab || !src) return;
     let d: Dir;
     if (dir === 'auto') { const sz = this.views.get(tabId)?.leafSize(leafId); d = sz ? autoDir(sz.w, sz.h) : 'row'; } else d = dir;
-    const fresh = makeLeaf(src.profileId, src.cwd ? { cwd: src.cwd } : {});
+    const cwd = leafCwdInfo(src)?.path ?? src.cwd;
+    const fresh = makeLeaf(src.profileId, cwd ? { cwd } : {});
+    markLeaves([fresh.id], 'split', cwd ? 'osc' : 'profile');
     this.mut((w) => splitPane(w, tabId, leafId, d, fresh, after));
   }
   closePane(tabId: string, leafId: string): void {

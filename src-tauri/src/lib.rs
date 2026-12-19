@@ -163,6 +163,9 @@ fn on_window_event(window: &tauri::Window, event: &WindowEvent, state: &Shared) 
 pub fn run() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let open = args::parse(&argv);
+    // the exe folder is the process's working directory after a double-click: it must never become a tab's directory
+    let exe_dir: Option<String> = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| kekenik_core::shell::strip_verbatim(&d.to_string_lossy())));
+    let second_instance_exe_dir = exe_dir.clone();
 
     #[cfg(windows)]
     {
@@ -179,12 +182,12 @@ pub fn run() {
             return;
         }
     };
-    let state: Shared = Arc::new(AppState::new(data, open.wants_tab().then(|| open.clone())));
+    let state: Shared = Arc::new(AppState::new(data, args::build_open_request(&argv, exe_dir.as_deref())));
     let setup_state = state.clone();
 
     let app = tauri::Builder::default()
         // must be the first plugin: a second launch forwards its arguments here and exits
-        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+        .plugin(tauri_plugin_single_instance::init(move |app, argv, _cwd| {
             let request = args::parse(argv.get(1..).unwrap_or(&[]));
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.unminimize();
@@ -194,8 +197,8 @@ pub fn run() {
                     let _ = w.maximize();
                 }
             }
-            if request.wants_tab() {
-                let _ = app.emit("open-request", request);
+            if let Some(tab_request) = args::build_open_request(argv.get(1..).unwrap_or(&[]), second_instance_exe_dir.as_deref()) {
+                let _ = app.emit("open-request", tab_request);
             }
         }))
         .plugin(tauri_plugin_clipboard_manager::init())
@@ -208,6 +211,7 @@ pub fn run() {
             commands::pty::pty_ack,
             commands::pty::pty_kill,
             commands::pty::pty_cwd,
+            commands::pty::log_startup,
             commands::profiles::list_profiles,
             commands::profiles::refresh_profiles,
             commands::git::git_status,

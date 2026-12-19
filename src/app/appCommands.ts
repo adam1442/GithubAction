@@ -4,7 +4,8 @@ import { activateIndex, activateRelative, closeFocusedPane, closeOtherTabs, clos
 import { registerCommand, type Command } from './commands';
 import { getController } from './controller';
 import { invalidateKeybindings } from './keybindings';
-import { MAX_FONT, MIN_FONT, updateSettings } from './settings';
+import { flushSettings, MAX_FONT, MIN_FONT, updateSettings } from './settings';
+import { focusedLeaf, leafCwdInfo } from './spawnCwd';
 import { appStore, defaultSettings } from './store';
 import { openModal } from './ui';
 import { visibleProfiles } from './profiles';
@@ -27,7 +28,7 @@ export function registerAppCommands(backend: Backend): void {
     updateSettings({ [key]: v });
     toast(v ? on : off, 'info', { duration: 1400 });
   };
-  const toggle = (key: 'restoreSession' | 'restoreScrollback' | 'showPaneTitles' | 'altDigitTabs', on: string, off: string) => {
+  const toggle = (key: 'restoreScrollback' | 'showPaneTitles' | 'altDigitTabs', on: string, off: string) => {
     const v = !appStore.get().settings[key];
     updateSettings({ [key]: v });
     toast(v ? on : off, 'info', { duration: 1600 });
@@ -65,6 +66,13 @@ export function registerAppCommands(backend: Backend): void {
     { id: 'terminal.restart', title: 'Restart session in pane', category: 'Terminal', run: () => term()?.restart() },
 
     { id: 'tab.new', title: 'New tab', category: 'Tabs', shortcuts: ['Ctrl+Shift+T'], run: () => newTab() },
+    { id: 'tab.newInProfileDir', title: 'New tab in profile start directory', category: 'Tabs', shortcuts: ['Ctrl+Shift+Alt+T'], run: () => newTab(undefined, undefined, { directory: 'profile' }) },
+    { id: 'cwd.copy', title: 'Copy current directory', category: 'Terminal', shortcuts: ['Ctrl+Shift+Alt+C'], run: () => {
+      const leaf = focusedLeaf();
+      const info = leaf ? leafCwdInfo(leaf) : null;
+      if (!info) { toast('This shell has not reported its directory yet', 'warn', { duration: 2200 }); return; }
+      void backend.clipboard.writeText(info.path).then(() => toast('Directory copied', 'success', { duration: 1400 }), () => toast('Could not copy to the clipboard', 'warn'));
+    } },
     { id: 'tab.close', title: 'Close tab', category: 'Tabs', shortcuts: ['Ctrl+F4'], when: hasTab, run: () => { const t = currentTab(); if (t) closeTabById(t.id); } },
     { id: 'tab.closeOthers', title: 'Close other tabs', category: 'Tabs', when: () => appStore.get().workspace.tabs.length > 1, run: () => { const t = currentTab(); if (t) closeOtherTabs(t.id); } },
     { id: 'tab.closeRight', title: 'Close tabs to the right', category: 'Tabs', when: hasTab, run: () => { const t = currentTab(); if (t) closeTabsToRight(t.id); } },
@@ -97,7 +105,12 @@ export function registerAppCommands(backend: Backend): void {
       id: `profiles.open.${i + 1}`, title: `New tab with profile ${i + 1}`, category: 'Profiles', when: () => !!visibleProfiles()[i], run: () => { const p = visibleProfiles()[i]; if (p) newTab(p.id); },
     })),
 
-    { id: 'session.toggleRestore', title: 'Restore previous session on startup', category: 'Session', run: () => toggle('restoreSession', 'Session will be restored on startup', 'Startup will begin with a fresh tab') },
+    { id: 'session.toggleRestore', title: 'Toggle: restore previous session on startup', category: 'Session', run: () => {
+      const restore = appStore.get().settings.startupMode !== 'restore';
+      updateSettings({ startupMode: restore ? 'restore' : 'clean' });
+      flushSettings();
+      toast(restore ? 'Session will be restored on startup' : 'Startup will open a clean session', 'info', { duration: 1600 });
+    } },
     { id: 'session.toggleScrollback', title: 'Restore scrollback (last 500 lines)', category: 'Session', run: () => toggle('restoreScrollback', 'Scrollback will be restored too', 'Scrollback is not restored') },
     { id: 'session.toggleAltTabs', title: 'Switch tabs with Alt+1…9', category: 'Session', run: () => toggle('altDigitTabs', 'Alt+1…9 switches tabs', 'Alt+1…9 goes to the terminal') },
 

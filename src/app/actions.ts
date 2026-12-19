@@ -1,6 +1,10 @@
 import type { Direction, Dir } from '../layout/paneTree';
 import { activateTab, activeTab, addTab, closeOthers, closeTab, closeToRight, colorTab, createTab, duplicateTab, equalizeTab, moveTab, renameTab, resizeFocused, toggleZoom, type Tab, type Workspace } from '../layout/workspace';
-import { neighbor } from '../layout/paneTree';
+import { leaves, neighbor } from '../layout/paneTree';
+import { toast } from '../ui/Toasts';
+import { cwdForNewTab, leafCwdInfo, markLeaves } from './spawnCwd';
+import type { CwdSource, SpawnOrigin } from './startup';
+import type { NewTabDirectory } from './settingsSchema';
 import { focusPane } from '../layout/workspace';
 import { getController } from './controller';
 import { profileOrDefault } from './profiles';
@@ -18,14 +22,35 @@ function setWs(fn: (w: Workspace) => Workspace): void {
 
 export const currentTab = (): Tab | undefined => activeTab(ws());
 
-export function newTab(profileId?: string, cwd?: string): void {
+export interface NewTabOptions { origin?: SpawnOrigin; directory?: NewTabDirectory }
+
+/** An explicit `cwd` (Explorer / CLI request) always wins; otherwise `terminal.newTabDirectory` decides. */
+export function newTab(profileId?: string, cwd?: string, o: NewTabOptions = {}): void {
   const p = profileOrDefault(profileId ?? appStore.get().defaultProfileId);
-  setWs((w) => addTab(w, createTab(p.id, cwd)));
+  let dir = cwd;
+  let source: CwdSource = 'request';
+  if (dir === undefined) {
+    const r = cwdForNewTab(p, o.directory);
+    dir = r.cwd;
+    source = r.source;
+    if (r.note) toast(r.note, 'info', { duration: 4200 });
+  }
+  const tab = createTab(p.id, dir);
+  markLeaves([tab.focusedPaneId], o.origin ?? 'new-tab', source);
+  setWs((w) => addTab(w, tab));
 }
 export function closeTabById(id: string): void { setWs((w) => closeTab(w, id)); }
 export function closeOtherTabs(id: string): void { setWs((w) => closeOthers(w, id)); }
 export function closeTabsToRight(id: string): void { setWs((w) => closeToRight(w, id)); }
-export function duplicateTabById(id: string): void { setWs((w) => duplicateTab(w, id)); }
+export function duplicateTabById(id: string): void {
+  const before = new Set(ws().tabs.map((t) => t.id));
+  setWs((w) => duplicateTab(w, id, (leafId) => {
+    const leaf = w.tabs.flatMap((t) => leaves(t.root)).find((l) => l.id === leafId);
+    return leaf ? leafCwdInfo(leaf)?.path : undefined;
+  }));
+  const copy = ws().tabs.find((t) => !before.has(t.id));
+  if (copy) markLeaves(leaves(copy.root).map((l) => l.id), 'duplicate', 'osc');
+}
 export function activateTabById(id: string): void { setWs((w) => activateTab(w, id)); }
 export function reorderTab(from: number, to: number): void { setWs((w) => moveTab(w, from, to)); }
 export function moveTabBy(id: string, delta: number): void {

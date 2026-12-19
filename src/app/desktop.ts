@@ -77,13 +77,17 @@ function installFileDrop(backend: Backend): void {
   });
 }
 
+/** Profile named by an Explorer / CLI request (`--profile`), or undefined (with a warning) when it does not exist. */
+export function requestProfileId(wanted?: string): string | undefined {
+  const w = wanted?.trim().toLowerCase();
+  if (!w) return undefined;
+  const profile = visibleProfiles().find((p) => p.id.toLowerCase() === w || p.name.toLowerCase() === w);
+  if (!profile) toast(`Profile “${wanted}” was not found. Using the default profile.`, 'warn');
+  return profile?.id;
+}
+
 function installOpenRequests(backend: Backend): void {
-  backend.system.onOpenRequest((request) => {
-    const wanted = request.profileId?.trim().toLowerCase();
-    const profile = wanted ? visibleProfiles().find((p) => p.id.toLowerCase() === wanted || p.name.toLowerCase() === wanted) : undefined;
-    if (wanted && !profile) toast(`Profile “${request.profileId}” was not found. Using the default profile.`, 'warn');
-    newTab(profile?.id, request.cwd);
-  });
+  backend.system.onOpenRequest((request) => newTab(requestProfileId(request.profileId), request.cwd, { origin: 'open-request' }));
 }
 
 /** Settings → Appearance → Background blur drives Acrylic on the native window (off by default). */

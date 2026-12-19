@@ -15,6 +15,7 @@ import './styles/git.css';
 import './styles/stage06.css';
 import './styles/desktop.css';
 import './styles/window.css';
+import './styles/fix02.css';
 import { bootstrap } from './app/bootstrap';
 import { DEBUG } from './app/debugFlag';
 import { getBackend } from './backend';
