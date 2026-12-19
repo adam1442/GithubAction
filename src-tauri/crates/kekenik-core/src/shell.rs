@@ -409,7 +409,18 @@ mod tests {
         let int = paths();
         let p = profile("wsl", "wsl.exe", &["-d", "Ubuntu"]);
         let env = HashMap::new();
-        let l = build_launch(&LaunchInput { profile: &p, cwd: Some(&d), env: &env, integration: Some(&int), app_version: "1", home: None, parent_wslenv: Some("FOO/p".into()) });
+        let l = build_launch(&LaunchInput {
+            profile: &p,
+            cwd: Some(&d),
+            env: &env,
+            integration: Some(&int),
+            app_version: "1",
+            home: None,
+            parent_wslenv: Some("FOO/p".into()),
+            session_id: None,
+            guard: None,
+            program_files: vec![],
+        });
         assert_eq!(&l.args[..2], ["-d", "Ubuntu"]);
         assert_eq!(l.args[2], "--cd");
         assert_eq!(l.args[3], d);
