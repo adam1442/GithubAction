@@ -26,6 +26,8 @@ pub struct AppState {
     pub shown: AtomicBool,
     pub hidden: AtomicBool,
     pub maximized: AtomicBool,
+    /// Last applied native frame: `(shadow, native_round)`; avoids redundant DWM calls.
+    pub chrome: Mutex<Option<(bool, bool)>>,
 }
 
 pub type Shared = Arc<AppState>;
@@ -41,6 +43,7 @@ impl AppState {
             shown: AtomicBool::new(false),
             hidden: AtomicBool::new(false),
             maximized: AtomicBool::new(false),
+            chrome: Mutex::new(None),
         }
     }
 }

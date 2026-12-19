@@ -66,3 +66,12 @@ Pane = theme background, 12px padding (left/top/bottom), inner top hairline, thi
 Colour language: **clean** `--success`, **dirty / modified** `--warn`, **conflict / deleted** `--danger`, **untracked / remote** `--info`, **ahead** `--accent-2`, **behind** `--accent-3`, HEAD pill = `--accent-gradient`.
 Status letters M/A/D/R/U/! are 16 px tinted badges. Branch graph lanes cycle `--accent, --accent-2, --accent-3, --success, --warn, --info`. Diff add/del rows are 11 % tints, word highlights 34 %.
 Motion: dock 200 ms slide, switcher/diff 140–180 ms pop, spinner only while a command runs, refresh icon spins only while refreshing. All gated by `prefers-reduced-motion`.
+
+
+## Window chrome (Fix 01)
+| Token | Value |
+|---|---|
+| `--window-radius` | `10px` on Windows 10 (desktop, not square/maximized/fullscreen), otherwise `0px` (Windows 11: DWM rounds natively). Never animated. |
+| `--window-border` | `var(--border-strong)` focused, `var(--border)` when the window is unfocused. Drawn as a 1 px `border` on `.window::after` (crisp at 125 % / 150 %). |
+| `--win-gap` | `28px` in the web preview, `0px` on desktop. |
+Rules: the simulated window (inset, shadow, radius, closed screen, "Web Preview" badge) exists only for `data-host="web"`. On desktop `html, body, #root` are transparent, margin 0, `overflow:hidden`; `.window` is `position:fixed; inset:0`. The clipping container is `.window` (`overflow:hidden; isolation:isolate`) plus `clip-path` on `#root` so dialogs, menus and toasts also follow the radius. Resize hit zones are 6 px (12 px corners). Setting: Appearance → Window corners (Auto / Rounded / Square).

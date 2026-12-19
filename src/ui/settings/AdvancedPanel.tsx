@@ -3,7 +3,9 @@ import { migrateSettings, validateSettings, type Settings } from '../../app/sett
 import { replaceSettings, resetSettings, updateSettings } from '../../app/settings';
 import { appStore } from '../../app/store';
 import { toast } from '../Toasts';
+import { getBackend } from '../../backend';
 import { Icon } from '../icons';
+import { Switch } from './controls';
 import { copyText, downloadText, pickTextFile } from './files';
 
 interface Issue { line: number; message: string }
@@ -34,6 +36,8 @@ export function AdvancedPanel() {
   const [text, setText] = useState(() => editable(appStore.get().settings));
   const [state, setState] = useState<{ issues: Issue[] }>({ issues: [] });
   const [armed, setArmed] = useState(false);
+  const [diag, setDiag] = useState(() => appStore.get().settings.diagnosticsLog);
+  const openPath = getBackend().system.openPath;
   const mirror = useRef<HTMLPreElement>(null);
 
   const onText = (t: string): void => {
@@ -77,6 +81,16 @@ export function AdvancedPanel() {
       {state.issues.length > 0 && (
         <ul class="adv-issues">{state.issues.map((i, k) => <li key={k}><code>Line {i.line + 1}</code> {i.message}</li>)}</ul>
       )}
+      <div class="adv-diag">
+        <div>
+          <h4>Spawn log</h4>
+          <p>Every shell start is recorded in <code>KekenikData\logs\spawn.log</code> (profile, executable, arguments, environment variable names, exit code, last output of a shell that dies early). Values and typed input are never logged. Capped at 1 MB.</p>
+        </div>
+        <div class="adv-diag-actions">
+          <Switch label="Write the spawn log" on={diag} onChange={(v) => { setDiag(v); updateSettings({ diagnosticsLog: v }); }} />
+          <button type="button" class="btn-ghost" disabled={!openPath} data-tip={openPath ? undefined : 'Desktop app only'} onClick={() => { void openPath?.('logs').catch(() => toast('Could not open the log folder', 'warn', { duration: 2500 })); }}><Icon name="folder" size={14} /> Open log folder</button>
+        </div>
+      </div>
       <div class="adv-danger">
         <div><h4>Reset all settings</h4><p>Restores every setting to its default. Themes you created are removed. Profiles and tabs are kept.</p></div>
         <button type="button" class={`btn-ghost is-danger ${armed ? 'is-armed' : ''}`} onBlur={() => setArmed(false)} onClick={() => {

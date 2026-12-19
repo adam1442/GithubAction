@@ -4,7 +4,8 @@ use crate::state::Shared;
 use kekenik_core::integration;
 use kekenik_core::profiles::ProfileDef;
 use kekenik_core::pty::{Pty, PtyEvent, Sink, SpawnSpec};
-use kekenik_core::shell::{build_launch, LaunchInput};
+use kekenik_core::shell::{self, build_launch, LaunchInput, ShellKind};
+use kekenik_core::spawnlog::SpawnLog;
 use kekenik_core::storage;
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -22,6 +23,8 @@ pub struct SpawnArgs {
     pub rows: u16,
     pub env: Option<HashMap<String, String>>,
     pub profile: Option<ProfileDef>,
+    /// Stable per-pane UUID → `WT_SESSION` (additive, Fix 01).
+    pub session_id: Option<String>,
 }
 
 fn resolve_profile(st: &Shared, opts: &SpawnArgs) -> Result<ProfileDef, String> {
@@ -33,23 +36,35 @@ fn resolve_profile(st: &Shared, opts: &SpawnArgs) -> Result<ProfileDef, String> 
 
 fn spawn_pty(st: Shared, opts: SpawnArgs, channel: Channel<InvokeResponseBody>) -> Result<String, String> {
     let profile = resolve_profile(&st, &opts)?;
-    let integration = if storage::setting_bool(&st.data.path, "shellIntegration", true) {
-        integration::install(&st.data.path.join("shell-integration")).ok()
-    } else {
-        None
-    };
+    let data = &st.data.path;
+    let is_powershell = shell::classify(&profile) == ShellKind::Powershell;
+    let want_integration = storage::setting_bool(data, "shellIntegration", true);
+    let guard_on = is_powershell && shell::resolve_guard(&storage::setting_string(data, "guardWinGetCommandNotFound"), profile.guard_override);
+    // the scripts are also needed when only the guard is active (it loads the user's profiles)
+    let installed = if want_integration || guard_on { integration::install(&data.join("shell-integration")).ok() } else { None };
+    let integration_paths = installed.as_ref().filter(|_| want_integration);
+    let guard_paths = installed.as_ref().filter(|_| guard_on);
     let home = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).ok();
     let env = opts.env.clone().unwrap_or_default();
+    let session_id = opts.session_id.clone().filter(|s| !s.trim().is_empty()).unwrap_or_else(shell::random_uuid);
+    let program_files: Vec<String> = ["ProgramFiles", "ProgramW6432"].iter().filter_map(|k| std::env::var(k).ok()).collect();
     let launch = build_launch(&LaunchInput {
         profile: &profile,
         cwd: opts.cwd.as_deref(),
         env: &env,
-        integration: integration.as_ref(),
+        integration: integration_paths,
         app_version: env!("CARGO_PKG_VERSION"),
         home,
         parent_wslenv: std::env::var("WSLENV").ok(),
+        session_id: Some(&session_id),
+        guard: guard_paths,
+        program_files,
     });
     let id = st.ptys.new_id();
+    let log = if storage::setting_bool(data, "diagnosticsLog", true) { SpawnLog::new(data, &format!("{}#{}", profile.id, id)) } else { None };
+    if let Some(l) = &log {
+        l.line(&format!("launch profile={} kind={:?} guard={} integration={} session={}", profile.id, shell::classify(&profile), guard_paths.is_some(), integration_paths.is_some(), session_id));
+    }
     let exited = Arc::new(AtomicBool::new(false));
     let sink: Sink = {
         let (st, id, exited) = (st.clone(), id.clone(), exited.clone());
@@ -67,7 +82,7 @@ fn spawn_pty(st: Shared, opts: SpawnArgs, channel: Channel<InvokeResponseBody>) 
         })
     };
     let pty = Pty::spawn(
-        &SpawnSpec { program: launch.program, args: launch.args, cwd: launch.cwd, env: launch.env, cols: opts.cols, rows: opts.rows },
+        &SpawnSpec { program: launch.program, args: launch.args, cwd: launch.cwd, env: launch.env, cols: opts.cols, rows: opts.rows, log },
         sink,
     )?;
     st.ptys.insert(id.clone(), Arc::new(pty));

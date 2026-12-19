@@ -93,3 +93,15 @@ pub async fn clipboard_read(app: AppHandle) -> Result<String, String> {
 pub async fn clipboard_write(app: AppHandle, text: String) -> Result<(), String> {
     app.clipboard().write_text(text).map_err(|e| e.to_string())
 }
+
+/// Opens a folder of the portable data directory in Explorer. `target`: `logs` | `data` (nothing else can be requested).
+#[tauri::command]
+pub async fn open_data_path(app: AppHandle, state: State<'_, Shared>, target: String) -> Result<(), String> {
+    let dir = match target.as_str() {
+        "logs" => kekenik_core::spawnlog::logs_dir(&state.data.path),
+        "data" => state.data.path.clone(),
+        _ => return Err("Unknown folder".to_string()),
+    };
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    app.opener().open_path(dir.to_string_lossy().into_owned(), None::<&str>).map_err(|e| e.to_string())
+}

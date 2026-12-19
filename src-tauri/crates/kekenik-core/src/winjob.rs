@@ -1,16 +1,21 @@
-//! Windows Job Object so shells never outlive the app (`KILL_ON_JOB_CLOSE`).
+//! OPT-IN (cargo feature `job-object`, off by default): Windows Job Object so shells never outlive the app (`KILL_ON_JOB_CLOSE`).
+//! Off by default because job membership can break COM / AppX activation inside the shell (PowerShell WinGet module crash, Fix 01).
+//! Without it, orphans are prevented by dropping the ConPTY master and by `PtyManager::kill_all` (TerminateProcess + `taskkill /T /F`).
 //! Only the shell process itself is adopted; with `SILENT_BREAKAWAY_OK` its children (GUI apps the user
 //! starts from the terminal) are NOT part of the job and survive.
 
+/// True when the job-object feature is compiled in.
+pub const ENABLED: bool = cfg!(all(windows, feature = "job-object"));
+
 /// Put the process into the app-wide kill-on-close job. No-op (and infallible) on other platforms.
 pub fn adopt(pid: u32) {
-    #[cfg(windows)]
+    #[cfg(all(windows, feature = "job-object"))]
     imp::adopt(pid);
-    #[cfg(not(windows))]
+    #[cfg(not(all(windows, feature = "job-object")))]
     let _ = pid;
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, feature = "job-object"))]
 mod imp {
     use std::ffi::c_void;
     use std::sync::OnceLock;

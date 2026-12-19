@@ -35,6 +35,19 @@ COMMAND LINE
   "Kekenik Terminal.exe" [folder] [--cwd <folder>] [--profile <id or name>] [--new-tab] [--maximized]
   A second launch hands its arguments to the running window and opens a new tab there.
 
+TROUBLESHOOTING
+  PowerShell closes a few seconds after it opens with a WinGet error ("Failed to create instance: -2147023174",
+  Microsoft.WinGet.CommandNotFound):
+    The WinGet "command not found" module imported by your PowerShell profile crashes PowerShell 7 in some environments.
+    Settings -> Terminal -> "PowerShell compatibility guard" (default: Auto = on) skips only that module while your
+    profile loads normally. If it was switched Off, set it to Auto or On and open a new tab. Kekenik also detects this
+    crash by itself, enables the guard for that profile and restarts the shell once.
+  A shell does not start or closes at once:
+    Open Settings -> Advanced -> "Open log folder" and read spawn.log (it lists the executable, arguments, environment
+    variable names, exit code and the last output). Send that file when you report a problem.
+  The window has no rounded corners:
+    Settings -> Appearance -> "Window corners" (Auto / Rounded / Square).
+
 UNINSTALL
   1. Switch the Explorer integration off (Settings, or scripts\uninstall-context-menu.ps1).
   2. Close the app and delete the folder. Nothing else is left on the PC.

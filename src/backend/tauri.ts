@@ -190,12 +190,14 @@ export function createTauriBackend(): Backend {
       startDragging: () => call<void>('win_start_dragging'),
       onMaximizeChange: (cb) => subscribe<boolean>('maximize-change', cb),
       setEffect: (effect) => call<void>('set_window_effect', { effect }),
+      setCornerStyle: (style) => call<void>('set_corner_style', { style }),
     },
     system: {
       openExternal: (url) => call<void>('open_external', { url }),
       appVersion: () => call<string>('app_version'),
       dataDir: () => call<string | null>('data_dir'),
       exePath: () => call<string | null>('exe_path'),
+      openPath: (target) => call<void>('open_data_path', { target }),
       appReady: () => call<void>('app_ready'),
       pathKinds: (paths) => call<boolean[]>('paths_are_dirs', { paths }),
       explorerIntegration: {

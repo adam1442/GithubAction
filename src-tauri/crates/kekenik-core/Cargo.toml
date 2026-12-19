@@ -6,6 +6,11 @@ rust-version = "1.77"
 publish = false
 description = "Platform-independent core of Kekenik Terminal: PTY manager, git, profile detection, launch builder, Explorer integration, storage."
 
+[features]
+default = []
+# Opt-in only: a Job Object around the shells can break COM / AppX activation inside them (see docs/ARCHITECTURE.md, Fix 01).
+job-object = []
+
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

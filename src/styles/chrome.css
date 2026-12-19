@@ -1,5 +1,5 @@
 /* ---------- Desktop backdrop (web preview only) ---------- */
-.desktop {
+:root[data-host='web'] .desktop {
   position: fixed;
   inset: 0;
   background:
@@ -8,7 +8,7 @@
     radial-gradient(60% 60% at 70% 105%, color-mix(in srgb, var(--accent-3) 18%, transparent), transparent 70%),
     var(--bg-0);
 }
-.desktop::after {
+:root[data-host='web'] .desktop::after {
   content: '';
   position: absolute;
   inset: 0;
@@ -16,24 +16,31 @@
   opacity: 0.035;
   pointer-events: none;
 }
+:root:not([data-host='web']) .desktop { display: none; }
 
-/* ---------- Window ---------- */
+/* ---------- Window ----------
+   Base = edge to edge. The simulated desktop window (inset, radius, shadow, close animation) exists ONLY for data-host="web";
+   the desktop shape (radius / border / transparency) lives in window.css. */
 .window {
   position: absolute;
-  inset: var(--win-gap);
+  inset: 0;
   display: flex;
   flex-direction: column;
   background: var(--bg-1);
+  overflow: hidden;
+  isolation: isolate;
+}
+:root[data-host='web'] .window {
+  inset: var(--win-gap);
   border-radius: var(--r-3);
   box-shadow: var(--shadow-lg);
-  overflow: hidden;
   transition: inset var(--t-med) var(--ease-out), border-radius var(--t-med) var(--ease-out), opacity var(--t-med) var(--ease-out), transform var(--t-med) var(--ease-out);
 }
-.is-maximized .window { inset: 0; border-radius: 0; box-shadow: none; }
+:root[data-host='web'].is-maximized .window { inset: 0; border-radius: 0; box-shadow: none; }
 @media (max-width: 860px), (max-height: 560px) {
-  .window { inset: 0; border-radius: 0; box-shadow: none; }
+  :root[data-host='web'] .window { inset: 0; border-radius: 0; box-shadow: none; }
 }
-.is-closed .window { opacity: 0; transform: scale(0.97); pointer-events: none; visibility: hidden; transition: opacity var(--t-med) var(--ease-out), transform var(--t-med) var(--ease-out), visibility 0s linear var(--t-med); }
+:root[data-host='web'].is-closed .window { opacity: 0; transform: scale(0.97); pointer-events: none; visibility: hidden; transition: opacity var(--t-med) var(--ease-out), transform var(--t-med) var(--ease-out), visibility 0s linear var(--t-med); }
 
 /* ---------- Titlebar ---------- */
 .titlebar {

@@ -5,6 +5,7 @@
 //! * pump    — waits on a condvar, coalesces bursts (≤ 4 ms) and hands one chunk to the sink.
 //! * waiter  — `child.wait()`; on exit stores the code and drops the master (ConPTY never reports EOF otherwise).
 //! * writer  — owns the PTY writer; `write` only enqueues, so IPC threads never block on a busy shell.
+use crate::spawnlog::{printable_tail, SpawnLog};
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -23,6 +24,9 @@ const COALESCE_WINDOW: Duration = Duration::from_millis(4);
 const BURST_GAP: Duration = Duration::from_millis(8);
 const COALESCE_MAX: usize = 64 * 1024;
 const EXIT_WAIT: Duration = Duration::from_secs(3);
+/// A shell that dies this soon after start gets its last output written to the diagnostics log.
+const EARLY_EXIT: Duration = Duration::from_secs(20);
+const TAIL_BYTES: usize = 2048;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
@@ -117,7 +121,30 @@ impl ExitSlot {
     }
 }
 
-fn reader_loop(mut reader: Box<dyn Read + Send>, gate: Arc<FlowGate>, pump: Arc<Pump>) {
+type Tail = Arc<Mutex<Vec<u8>>>;
+
+/// Everything the pump thread needs to write the exit line of the diagnostics log.
+struct ExitLog {
+    log: SpawnLog,
+    started: Instant,
+    tail: Tail,
+    pid: Option<u32>,
+}
+
+impl ExitLog {
+    fn report(&self, code: Option<i32>, killed: bool) {
+        let elapsed = self.started.elapsed();
+        let shown = code.map_or("unknown".to_string(), |c| format!("{c} (0x{:08X})", c as u32));
+        let pid = self.pid.map_or("?".to_string(), |p| p.to_string());
+        self.log.line(&format!("exit pid={pid} code={shown} after {} ms{}", elapsed.as_millis(), if killed { " (closed by Kekenik)" } else { "" }));
+        if elapsed < EARLY_EXIT && !killed {
+            let text = printable_tail(&lock(&self.tail), TAIL_BYTES);
+            self.log.block(&format!("process ended within {} s — last output:", EARLY_EXIT.as_secs()), if text.is_empty() { "(no output)" } else { text.as_str() });
+        }
+    }
+}
+
+fn reader_loop(mut reader: Box<dyn Read + Send>, gate: Arc<FlowGate>, pump: Arc<Pump>, tail: Option<(Tail, Instant)>) {
     let mut buf = vec![0u8; READ_BUF];
     loop {
         if !gate.wait_ready() {
@@ -126,6 +153,16 @@ fn reader_loop(mut reader: Box<dyn Read + Send>, gate: Arc<FlowGate>, pump: Arc<
         match reader.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => {
+                if let Some((t, started)) = &tail {
+                    if started.elapsed() < EARLY_EXIT {
+                        let mut g = lock(t);
+                        g.extend_from_slice(&buf[..n]);
+                        let len = g.len();
+                        if len > TAIL_BYTES {
+                            g.drain(..len - TAIL_BYTES);
+                        }
+                    }
+                }
                 gate.add(n as u64);
                 lock(&pump.m).buf.extend_from_slice(&buf[..n]);
                 pump.cv.notify_one();
@@ -138,7 +175,7 @@ fn reader_loop(mut reader: Box<dyn Read + Send>, gate: Arc<FlowGate>, pump: Arc<
     pump.cv.notify_one();
 }
 
-fn pump_loop(pump: Arc<Pump>, sink: Sink, exit: Arc<ExitSlot>) {
+fn pump_loop(pump: Arc<Pump>, sink: Sink, exit: Arc<ExitSlot>, xlog: Option<ExitLog>) {
     let mut last_send: Option<Instant> = None;
     loop {
         let mut p = lock(&pump.m);
@@ -165,11 +202,15 @@ fn pump_loop(pump: Arc<Pump>, sink: Sink, exit: Arc<ExitSlot>) {
         last_send = Some(Instant::now());
     }
     let code = exit.wait(EXIT_WAIT);
-    let reported = if exit.killed.load(Ordering::SeqCst) { None } else { code };
+    let killed = exit.killed.load(Ordering::SeqCst);
+    if let Some(x) = &xlog {
+        x.report(code, killed);
+    }
+    let reported = if killed { None } else { code };
     sink(PtyEvent::Exit(reported));
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct SpawnSpec {
     pub program: String,
     pub args: Vec<String>,
@@ -177,6 +218,8 @@ pub struct SpawnSpec {
     pub env: Vec<(String, String)>,
     pub cols: u16,
     pub rows: u16,
+    /// Diagnostics log (None = disabled).
+    pub log: Option<SpawnLog>,
 }
 
 /// Finds an executable like CreateProcess would: explicit paths are checked as is, bare names are searched in PATH (+ PATHEXT on Windows).
@@ -231,23 +274,60 @@ pub struct Pty {
 
 impl Pty {
     pub fn spawn(spec: &SpawnSpec, sink: Sink) -> Result<Pty, String> {
-        let program = resolve_program(&spec.program).ok_or_else(|| format!("Executable not found: {}", spec.program))?;
+        let spawned_at = Instant::now();
+        let program = match resolve_program(&spec.program) {
+            Some(p) => p,
+            None => {
+                if let Some(l) = &spec.log {
+                    l.line(&format!("spawn failed: executable not found: {}", spec.program));
+                }
+                return Err(format!("Executable not found: {}", spec.program));
+            }
+        };
         let cols = spec.cols.max(1);
         let rows = spec.rows.max(1);
         let pair = native_pty_system()
             .openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
             .map_err(|e| format!("Spawn failed: {e}"))?;
+        // `CommandBuilder::new` starts from the complete parent environment (case-insensitive keys on Windows); we only add and remove single names.
         let mut cmd = CommandBuilder::new(program.as_os_str());
         cmd.args(&spec.args);
         for (k, v) in &spec.env {
             cmd.env(k, v);
         }
+        // WebView2 variables of the host app must not leak into shells.
+        for (k, _) in std::env::vars_os() {
+            if crate::shell::is_app_private_env(&k.to_string_lossy()) {
+                cmd.env_remove(&k);
+            }
+        }
         if let Some(cwd) = &spec.cwd {
             cmd.cwd(cwd);
         }
-        let mut child = pair.slave.spawn_command(cmd).map_err(|e| format!("Could not start \"{}\": {e}", spec.program))?;
+        if let Some(l) = &spec.log {
+            let mut names: Vec<String> = cmd.iter_full_env_as_str().map(|(k, _)| k.to_string()).collect();
+            names.sort_by_key(|n| n.to_ascii_uppercase());
+            l.line(&format!("spawn exe={} args={:?} cwd={:?} conpty={}x{} job_object={}", program.display(), spec.args, spec.cwd, cols, rows, crate::winjob::ENABLED));
+            l.line(&format!("env names ({}): {}", names.len(), names.join(",")));
+            let missing = crate::shell::missing_required_env(&names);
+            if !missing.is_empty() {
+                l.line(&format!("env NOT inherited (missing in the parent): {}", missing.join(",")));
+            }
+        }
+        let mut child = match pair.slave.spawn_command(cmd) {
+            Ok(c) => c,
+            Err(e) => {
+                if let Some(l) = &spec.log {
+                    l.line(&format!("spawn failed: {e}"));
+                }
+                return Err(format!("Could not start \"{}\": {e}", spec.program));
+            }
+        };
         drop(pair.slave);
         let pid = child.process_id();
+        if let Some(l) = &spec.log {
+            l.line(&format!("started pid={}", pid.map_or("?".to_string(), |p| p.to_string())));
+        }
         if let Some(pid) = pid {
             crate::winjob::adopt(pid);
         }
@@ -266,12 +346,16 @@ impl Pty {
         let master = Arc::new(Mutex::new(Some(pair.master)));
         let killer = child.clone_killer();
 
+        let tail: Tail = Arc::new(Mutex::new(Vec::new()));
+        let xlog = spec.log.clone().map(|log| ExitLog { log, started: spawned_at, tail: tail.clone(), pid });
         let spawn_thread = |name: &str, f: Box<dyn FnOnce() + Send>| thread::Builder::new().name(name.to_string()).spawn(f).map_err(|e| format!("Spawn failed: {e}"));
         let started = (|| -> Result<Sender<Vec<u8>>, String> {
             let (g, p) = (gate.clone(), pump.clone());
-            spawn_thread("pty-read", Box::new(move || reader_loop(reader, g, p)))?;
+            let t = xlog.as_ref().map(|_| (tail.clone(), spawned_at));
+            spawn_thread("pty-read", Box::new(move || reader_loop(reader, g, p, t)))?;
             let (p, s, e) = (pump.clone(), sink.clone(), exit.clone());
-            spawn_thread("pty-pump", Box::new(move || pump_loop(p, s, e)))?;
+            let x = xlog;
+            spawn_thread("pty-pump", Box::new(move || pump_loop(p, s, e, x)))?;
             let (e, m) = (exit.clone(), master.clone());
             spawn_thread(
                 "pty-wait",
@@ -441,6 +525,7 @@ mod tests {
             env: vec![("TERM_PROGRAM".into(), "Kekenik".into())],
             cols: 80,
             rows: 24,
+            log: None,
         });
         assert!(String::from_utf8_lossy(&data).contains("hello-Kekenik"));
         assert_eq!(code, Some(3));
@@ -456,6 +541,7 @@ mod tests {
             env: vec![],
             cols: 80,
             rows: 24,
+            log: None,
         });
         let text = String::from_utf8_lossy(&data);
         assert!(text.contains("line-0-") && text.contains("line-3999-"));
@@ -470,7 +556,7 @@ mod tests {
         let sink: Sink = Arc::new(move |ev| {
             let _ = lock(&tx).send(ev);
         });
-        let pty = Pty::spawn(&SpawnSpec { program: "sleep".into(), args: vec!["30".into()], cwd: None, env: vec![], cols: 80, rows: 24 }, sink).unwrap();
+        let pty = Pty::spawn(&SpawnSpec { program: "sleep".into(), args: vec!["30".into()], cwd: None, env: vec![], cols: 80, rows: 24, log: None }, sink).unwrap();
         pty.resize(100, 30);
         pty.kill();
         loop {
@@ -480,7 +566,7 @@ mod tests {
             }
         }
         let sink2: Sink = Arc::new(|_| {});
-        let err = Pty::spawn(&SpawnSpec { program: "definitely-not-a-program-xyz".into(), args: vec![], cwd: None, env: vec![], cols: 80, rows: 24 }, sink2).err().unwrap();
+        let err = Pty::spawn(&SpawnSpec { program: "definitely-not-a-program-xyz".into(), args: vec![], cwd: None, env: vec![], cols: 80, rows: 24, log: None }, sink2).err().unwrap();
         assert!(err.starts_with("Executable not found"));
     }
 }

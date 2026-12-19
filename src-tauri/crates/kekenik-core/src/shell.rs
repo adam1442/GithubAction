@@ -45,6 +45,12 @@ pub struct LaunchInput<'a> {
     pub home: Option<String>,
     /// Current value of `WSLENV` of this process (WSL profiles extend it).
     pub parent_wslenv: Option<String>,
+    /// Stable per-pane UUID exported as `WT_SESSION` (PowerShell modules and many CLIs use it to detect a modern terminal).
+    pub session_id: Option<&'a str>,
+    /// `Some` = PowerShell Compatibility Guard active: the script loads the user's profiles itself behind a safe `Import-Module` proxy.
+    pub guard: Option<&'a IntegrationPaths>,
+    /// `%ProgramFiles%` / `%ProgramW6432%` (used to prefer the installed `pwsh.exe` over the Store alias).
+    pub program_files: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,6 +59,46 @@ pub struct Launch {
     pub args: Vec<String>,
     pub cwd: Option<String>,
     pub env: Vec<(String, String)>,
+}
+
+/// Variables every Windows child should inherit. Only used for the diagnostics log ("missing: …").
+pub const REQUIRED_ENV: [&str; 15] = [
+    "SystemRoot", "windir", "SystemDrive", "ProgramData", "ProgramFiles", "LOCALAPPDATA", "APPDATA", "USERPROFILE", "COMPUTERNAME", "USERNAME", "PATH", "PATHEXT", "PSModulePath", "TEMP", "TMP",
+];
+
+pub fn missing_required_env(names: &[String]) -> Vec<&'static str> {
+    REQUIRED_ENV.iter().copied().filter(|r| !names.iter().any(|n| n.eq_ignore_ascii_case(r))).collect()
+}
+
+/// Variables the app itself needs for WebView2; they must never leak into shells.
+pub fn is_app_private_env(name: &str) -> bool {
+    name.to_ascii_uppercase().starts_with("WEBVIEW2_")
+}
+
+/// `auto` (default) and `on` enable the guard, `off` disables it; a per-profile override (set after a detected crash) wins.
+pub fn resolve_guard(setting: &str, profile_override: Option<bool>) -> bool {
+    profile_override.unwrap_or_else(|| !setting.trim().eq_ignore_ascii_case("off"))
+}
+
+/// Random RFC 4122 v4 UUID without extra dependencies (fallback when the UI sends no session id).
+pub fn random_uuid() -> String {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let mut bytes = [0u8; 16];
+    for (n, chunk) in bytes.chunks_mut(8).enumerate() {
+        let mut h = RandomState::new().build_hasher();
+        h.write_u64(COUNTER.fetch_add(1, Ordering::SeqCst));
+        h.write_u128(nanos);
+        h.write_usize(n);
+        chunk.copy_from_slice(&h.finish().to_le_bytes());
+    }
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex: Vec<String> = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    format!("{}-{}-{}-{}-{}", hex[0..4].concat(), hex[4..6].concat(), hex[6..8].concat(), hex[8..10].concat(), hex[10..16].concat())
 }
 
 fn set(env: &mut Vec<(String, String)>, key: &str, value: &str) {
@@ -72,46 +118,130 @@ fn expand_home(path: &str, home: Option<&str>) -> String {
     }
 }
 
-/// First existing directory among the candidates, else the home directory, else `None` (inherit).
+/// `\\?\C:\x` → `C:\x`, `\\?\UNC\srv\share` → `\\srv\share` (verbatim paths confuse cmd.exe and many tools).
+pub fn strip_verbatim(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = path.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        path.to_string()
+    }
+}
+
+fn is_unc(path: &str) -> bool {
+    path.starts_with(r"\\") || path.starts_with("//")
+}
+
+fn usable_dir(path: &str, allow_unc: bool) -> Option<String> {
+    let clean = strip_verbatim(path.trim());
+    if clean.is_empty() || (!allow_unc && is_unc(&clean)) {
+        return None;
+    }
+    Path::new(&clean).is_dir().then_some(clean)
+}
+
+/// First existing, local directory among the candidates, else the home directory, else `None` (inherit).
 pub fn resolve_cwd(candidates: &[Option<&str>], home: Option<&str>) -> Option<String> {
+    resolve_cwd_with(candidates, home, false)
+}
+
+fn resolve_cwd_with(candidates: &[Option<&str>], home: Option<&str>, allow_unc: bool) -> Option<String> {
     for c in candidates.iter().flatten() {
         let c = c.trim();
         if c.is_empty() {
             continue;
         }
-        let expanded = expand_home(c, home);
-        if Path::new(&expanded).is_dir() {
-            return Some(expanded);
+        if let Some(dir) = usable_dir(&expand_home(c, home), allow_unc) {
+            return Some(dir);
         }
     }
-    home.filter(|h| Path::new(h).is_dir()).map(|h| h.to_string())
+    home.and_then(|h| usable_dir(h, false))
 }
 
 fn ps_quote(s: &str) -> String {
     s.replace('\'', "''")
 }
 
+/// Prefer the installed `%ProgramFiles%\PowerShell\7\pwsh.exe` over a bare `pwsh` or the Store execution alias in `WindowsApps`
+/// (alias launches can lose their package context, which breaks COM/AppX activation inside PowerShell).
+pub fn prefer_installed_pwsh(program: &str, program_files: &[String], exists: &dyn Fn(&Path) -> bool) -> String {
+    let norm = program.replace('/', "\\").to_ascii_lowercase();
+    let file = norm.rsplit('\\').next().unwrap_or("");
+    if file.trim_end_matches(".exe") != "pwsh" {
+        return program.to_string();
+    }
+    let bare = !norm.contains('\\');
+    if !bare && !norm.contains("\\windowsapps\\") {
+        return program.to_string();
+    }
+    for pf in program_files {
+        for sub in ["7", "7-preview"] {
+            let candidate = Path::new(pf).join("PowerShell").join(sub).join("pwsh.exe");
+            if exists(&candidate) {
+                return candidate.to_string_lossy().into_owned();
+            }
+        }
+    }
+    program.to_string()
+}
+
+fn ps_dot_source(ps1: &str) -> String {
+    // Reading the script as text avoids the execution policy (it only governs script *files*), and nothing machine-wide is changed.
+    format!(". ([scriptblock]::Create([IO.File]::ReadAllText('{}')))", ps_quote(ps1))
+}
+
 pub fn build_launch(i: &LaunchInput) -> Launch {
     let p = i.profile;
     let kind = classify(p);
-    let cwd = resolve_cwd(&[i.cwd, p.cwd.as_deref()], i.home.as_deref());
+    let cwd = resolve_cwd_with(&[i.cwd, p.cwd.as_deref()], i.home.as_deref(), kind == ShellKind::Wsl);
     let mut args = p.args.clone();
+    let mut program = p.command.clone();
+    // Only additions: the child inherits the complete parent environment (the spawn path never clears it).
     let mut env: Vec<(String, String)> = Vec::new();
-    set(&mut env, "TERM", "xterm-256color");
     set(&mut env, "COLORTERM", "truecolor");
     set(&mut env, "TERM_PROGRAM", "Kekenik");
     set(&mut env, "TERM_PROGRAM_VERSION", i.app_version);
+    if let Some(id) = i.session_id.map(str::trim).filter(|s| !s.is_empty()) {
+        set(&mut env, "WT_SESSION", id);
+    }
+    // PowerShell and cmd must not see TERM (some modules treat it as "this is a unix-like terminal").
+    if !matches!(kind, ShellKind::Powershell | ShellKind::Cmd) {
+        set(&mut env, "TERM", "xterm-256color");
+    }
 
     match kind {
         ShellKind::Powershell => {
-            if let Some(int) = i.integration {
-                if !has_flag(&args, &["-command", "-c", "-file", "-f", "-encodedcommand", "-e", "-ec"]) {
-                    // Reading the script as text avoids the execution policy (it only governs script *files*), and nothing machine-wide is changed.
-                    if !has_flag(&args, &["-noexit"]) {
-                        args.push("-NoExit".to_string());
+            program = prefer_installed_pwsh(&program, &i.program_files, &|c| c.is_file());
+            let own_command = has_flag(&args, &["-command", "-c", "-file", "-f", "-encodedcommand", "-e", "-ec"]);
+            let no_profile = has_flag(&args, &["-noprofile", "-nop"]);
+            if !own_command {
+                match i.guard {
+                    // Guard: no profile by the engine; kekenik.ps1 loads them behind an Import-Module proxy that drops the crashing WinGet module.
+                    Some(g) if !no_profile => {
+                        if !has_flag(&args, &["-nologo", "-nol"]) {
+                            args.push("-NoLogo".to_string());
+                        }
+                        args.push("-NoProfile".to_string());
+                        if !has_flag(&args, &["-noexit"]) {
+                            args.push("-NoExit".to_string());
+                        }
+                        args.push("-Command".to_string());
+                        args.push(ps_dot_source(&g.ps1));
+                        set(&mut env, "KEKENIK_LOAD_PROFILES", "1");
+                        if i.integration.is_none() {
+                            set(&mut env, "KEKENIK_NO_OSC", "1");
+                        }
                     }
-                    args.push("-Command".to_string());
-                    args.push(format!(". ([scriptblock]::Create([IO.File]::ReadAllText('{}')))", ps_quote(&int.ps1)));
+                    _ => {
+                        if let Some(int) = i.integration {
+                            if !has_flag(&args, &["-noexit"]) {
+                                args.push("-NoExit".to_string());
+                            }
+                            args.push("-Command".to_string());
+                            args.push(ps_dot_source(&int.ps1));
+                        }
+                    }
                 }
             }
         }
@@ -179,7 +309,7 @@ pub fn build_launch(i: &LaunchInput) -> Launch {
     for (k, v) in i.env {
         set(&mut env, k, v);
     }
-    Launch { program: p.command.clone(), args, cwd, env }
+    Launch { program: strip_verbatim(&program), args, cwd, env }
 }
 
 #[cfg(test)]
@@ -207,9 +337,24 @@ mod tests {
         }
     }
 
-    fn launch(p: &ProfileDef, int: Option<&IntegrationPaths>) -> Launch {
+    fn launch_full(p: &ProfileDef, int: Option<&IntegrationPaths>, guard: Option<&IntegrationPaths>) -> Launch {
         let env = HashMap::new();
-        build_launch(&LaunchInput { profile: p, cwd: None, env: &env, integration: int, app_version: "0.7.0", home: None, parent_wslenv: Some("FOO/p".into()) })
+        build_launch(&LaunchInput {
+            profile: p,
+            cwd: None,
+            env: &env,
+            integration: int,
+            app_version: "0.7.0",
+            home: None,
+            parent_wslenv: Some("FOO/p".into()),
+            session_id: Some("11111111-2222-4333-8444-555555555555"),
+            guard,
+            program_files: vec![],
+        })
+    }
+
+    fn launch(p: &ProfileDef, int: Option<&IntegrationPaths>) -> Launch {
+        launch_full(p, int, None)
     }
 
     fn get<'a>(l: &'a Launch, k: &str) -> Option<&'a str> {
@@ -294,7 +439,111 @@ mod tests {
         let mut p = profile("custom", "x.exe", &[]);
         p.env = Some(HashMap::from([("A".to_string(), "profile".to_string())]));
         let env = HashMap::from([("A".to_string(), "spawn".to_string())]);
-        let l = build_launch(&LaunchInput { profile: &p, cwd: None, env: &env, integration: None, app_version: "1", home: None, parent_wslenv: None });
+        let l = build_launch(&LaunchInput { profile: &p, cwd: None, env: &env, integration: None, app_version: "1", home: None, parent_wslenv: None, session_id: None, guard: None, program_files: vec![] });
         assert_eq!(get(&l, "A"), Some("spawn"));
+    }
+
+    #[test]
+    fn term_only_for_unix_like_shells_and_wt_session_everywhere() {
+        let int = paths();
+        for (kind, cmd) in [("pwsh", "pwsh.exe"), ("cmd", "cmd.exe")] {
+            let l = launch(&profile(kind, cmd, &[]), Some(&int));
+            assert_eq!(get(&l, "TERM"), None, "{kind}");
+            assert_eq!(get(&l, "WT_SESSION"), Some("11111111-2222-4333-8444-555555555555"));
+        }
+        for (kind, cmd) in [("gitbash", "bash.exe"), ("wsl", "wsl.exe")] {
+            assert_eq!(get(&launch(&profile(kind, cmd, &[]), None), "TERM"), Some("xterm-256color"), "{kind}");
+        }
+    }
+
+    #[test]
+    fn environment_is_only_ever_extended() {
+        // The launch lists additions only, and never the names the child must inherit from the parent.
+        let l = launch(&profile("pwsh", "pwsh.exe", &[]), Some(&paths()));
+        for required in REQUIRED_ENV {
+            assert!(get(&l, required).is_none(), "{required} must come from the parent environment");
+        }
+        let src = include_str!("pty.rs");
+        assert!(!src.contains(concat!("env_", "clear")), "the spawn path must never clear the environment");
+        assert!(missing_required_env(&["Path".to_string(), "SYSTEMROOT".to_string()]).contains(&"windir"));
+        assert!(!missing_required_env(&["Path".to_string()]).contains(&"PATH"));
+        assert!(is_app_private_env("WebView2_User_Data_Folder") && !is_app_private_env("PATH"));
+    }
+
+    #[test]
+    fn env_names_are_case_insensitive_unique() {
+        let mut p = profile("custom", "x.exe", &[]);
+        p.env = Some([("term".to_string(), "dumb".to_string())].into_iter().collect());
+        let l = launch(&p, None);
+        assert_eq!(l.env.iter().filter(|(k, _)| k.eq_ignore_ascii_case("TERM")).count(), 1);
+        assert_eq!(get(&l, "term"), Some("dumb"));
+    }
+
+    #[test]
+    fn guard_args_load_profiles_through_the_script() {
+        let int = paths();
+        let l = launch_full(&profile("pwsh", "pwsh.exe", &[]), Some(&int), Some(&int));
+        assert_eq!(&l.args[..4], ["-NoLogo", "-NoProfile", "-NoExit", "-Command"]);
+        assert!(l.args[4].starts_with(". ([scriptblock]::Create(") && l.args[4].contains("it''s"));
+        assert_eq!(get(&l, "KEKENIK_LOAD_PROFILES"), Some("1"));
+        assert_eq!(get(&l, "KEKENIK_NO_OSC"), None);
+        // integration switched off: the guard still loads the profiles but emits no OSC
+        let quiet = launch_full(&profile("pwsh", "pwsh.exe", &[]), None, Some(&int));
+        assert_eq!(get(&quiet, "KEKENIK_NO_OSC"), Some("1"));
+        // user-supplied flags are respected, never doubled
+        let user = launch_full(&profile("pwsh", "pwsh.exe", &["-NoLogo", "-NoExit"]), Some(&int), Some(&int));
+        assert_eq!(user.args.iter().filter(|a| a.eq_ignore_ascii_case("-NoLogo")).count(), 1);
+        assert_eq!(user.args.iter().filter(|a| a.eq_ignore_ascii_case("-NoExit")).count(), 1);
+        // -NoProfile from the user = nothing to guard: previous behaviour
+        let np = launch_full(&profile("pwsh", "pwsh.exe", &["-NoProfile"]), Some(&int), Some(&int));
+        assert_eq!(np.args.iter().filter(|a| a.eq_ignore_ascii_case("-NoProfile")).count(), 1);
+        assert_eq!(get(&np, "KEKENIK_LOAD_PROFILES"), None);
+        // own -Command wins
+        let own = launch_full(&profile("pwsh", "pwsh.exe", &["-Command", "dir"]), Some(&int), Some(&int));
+        assert_eq!(own.args, vec!["-Command", "dir"]);
+        // other shells never get the guard
+        assert_eq!(launch_full(&profile("cmd", "cmd.exe", &[]), None, Some(&int)).args, Vec::<String>::new());
+    }
+
+    #[test]
+    fn guard_setting_resolution() {
+        assert!(resolve_guard("", None) && resolve_guard("auto", None) && resolve_guard("on", None));
+        assert!(!resolve_guard("off", None));
+        assert!(resolve_guard("off", Some(true)), "a detected crash overrides the setting");
+        assert!(!resolve_guard("auto", Some(false)));
+    }
+
+    #[test]
+    fn real_pwsh_preferred_over_store_alias() {
+        let pf = vec![r"C:\Program Files".to_string()];
+        let real = Path::new(r"C:\Program Files").join("PowerShell").join("7").join("pwsh.exe");
+        let has_real = |p: &Path| p == real.as_path();
+        let none = |_: &Path| false;
+        let expect = real.to_string_lossy().into_owned();
+        assert_eq!(prefer_installed_pwsh("pwsh.exe", &pf, &has_real), expect);
+        assert_eq!(prefer_installed_pwsh(r"C:\Users\me\AppData\Local\Microsoft\WindowsApps\pwsh.exe", &pf, &has_real), expect);
+        assert_eq!(prefer_installed_pwsh(r"D:\tools\pwsh.exe", &pf, &has_real), r"D:\tools\pwsh.exe", "explicit paths are respected");
+        assert_eq!(prefer_installed_pwsh("pwsh", &pf, &none), "pwsh");
+        assert_eq!(prefer_installed_pwsh("powershell.exe", &pf, &has_real), "powershell.exe");
+    }
+
+    #[test]
+    fn paths_are_cleaned() {
+        assert_eq!(strip_verbatim(r"\\?\C:\Users\me"), r"C:\Users\me");
+        assert_eq!(strip_verbatim(r"\\?\UNC\srv\share\x"), r"\\srv\share\x");
+        assert_eq!(strip_verbatim(r"C:\plain"), r"C:\plain");
+        let tmp = std::env::temp_dir().to_string_lossy().into_owned();
+        assert_eq!(resolve_cwd(&[Some(r"\\srv\share"), Some(tmp.as_str())], None).as_deref(), Some(tmp.as_str()), "UNC is skipped");
+        assert_eq!(resolve_cwd(&[Some("/definitely/not/here")], Some(tmp.as_str())).as_deref(), Some(tmp.as_str()), "falls back to home");
+    }
+
+    #[test]
+    fn uuid_shape() {
+        let a = random_uuid();
+        let b = random_uuid();
+        assert_ne!(a, b);
+        assert_eq!(a.len(), 36);
+        assert_eq!(a.as_bytes()[14], b'4');
+        assert!(matches!(a.as_bytes()[19], b'8' | b'9' | b'a' | b'b'));
     }
 }

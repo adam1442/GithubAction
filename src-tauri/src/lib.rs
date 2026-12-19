@@ -5,12 +5,13 @@ mod state;
 
 use kekenik_core::args::{self, OpenRequest};
 use kekenik_core::storage;
+use kekenik_core::winui;
 use state::{lock, AppState, Shared, WindowState};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
-use tauri::{Emitter, Manager, PhysicalPosition, PhysicalSize, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 const WINDOW_STATE_KEY: &str = "window-state";
 
@@ -48,7 +49,21 @@ fn visible_on_a_monitor(app: &tauri::AppHandle, ws: &WindowState) -> bool {
     })
 }
 
+/// First run (or a stale saved position): 1100×700 logical, but never larger than the monitor's work area; centred.
+fn fit_to_work_area(window: &tauri::WebviewWindow) {
+    let Ok(Some(monitor)) = window.current_monitor() else { return };
+    let scale = monitor.scale_factor().max(0.5);
+    let area = monitor.work_area();
+    let (w, h) = winui::clamp_launch_size(area.size.width as f64 / scale, area.size.height as f64 / scale);
+    let _ = window.set_size(LogicalSize::new(w, h));
+    let _ = window.center();
+}
+
 fn create_main_window(app: &tauri::AppHandle, state: &Shared, open: &OpenRequest) -> tauri::Result<()> {
+    // Windows 11: DWM rounds + shadows the window. Windows 10: transparent window, the page rounds itself, no (rectangular) native shadow.
+    let build = winui::windows_build();
+    let plan = winui::plan(build, winui::CornerStyle::parse(&storage::setting_string(&state.data.path, "cornerStyle")));
+    *lock(&state.chrome) = Some((plan.shadow, plan.native_round));
     let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
         .title("Kekenik Terminal")
         .inner_size(1100.0, 700.0)
@@ -56,7 +71,9 @@ fn create_main_window(app: &tauri::AppHandle, state: &Shared, open: &OpenRequest
         .center()
         .decorations(false)
         .transparent(true)
-        .shadow(true)
+        .shadow(plan.shadow)
+        // the page reads the OS flavour synchronously (data-os) before its first paint
+        .initialization_script(winui::env_script(build))
         .resizable(true)
         .visible(false)
         // fully transparent: the page paints its own (theme) background, which keeps Window opacity / Acrylic possible.
@@ -66,15 +83,24 @@ fn create_main_window(app: &tauri::AppHandle, state: &Shared, open: &OpenRequest
         .data_directory(state.data.path.join("WebView2"))
         .build()?;
 
+    if plan.win11 {
+        commands::window::apply_native_frame(&window, plan.native_round);
+    }
+
+    let mut restored = false;
     if let Some(ws) = load_window_state(state) {
         if visible_on_a_monitor(app, &ws) && ws.width >= 480 && ws.height >= 300 {
             let _ = window.set_size(PhysicalSize::new(ws.width, ws.height));
             let _ = window.set_position(PhysicalPosition::new(ws.x, ws.y));
+            restored = true;
         }
         *lock(&state.bounds) = Some(WindowState { maximized: false, ..ws });
         if ws.maximized {
             let _ = window.maximize();
         }
+    }
+    if !restored {
+        fit_to_work_area(&window);
     }
     if open.maximized {
         let _ = window.maximize();
@@ -213,6 +239,8 @@ pub fn run() {
             commands::window::win_set_always_on_top,
             commands::window::app_ready,
             commands::window::set_window_effect,
+            commands::window::set_corner_style,
+            commands::system::open_data_path,
         ])
         .setup(move |app| {
             #[cfg(windows)]

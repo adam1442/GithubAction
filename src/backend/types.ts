@@ -15,6 +15,8 @@ export interface ProfileDef {
   themeId?: string;
   fontSize?: number;
   hidden?: boolean;
+  /** Fix 01 (additive): set by the UI after PowerShell crashed with the WinGet module signature; forces the compatibility guard for this profile. */
+  guardOverride?: boolean;
 }
 
 export interface SpawnOptions {
@@ -25,6 +27,8 @@ export interface SpawnOptions {
   env?: Record<string, string>;
   /** Stage 02 (additive): inline profile for frontend-owned (custom/overridden) profiles; backends must prefer it over `profileId` lookup. */
   profile?: ProfileDef;
+  /** Fix 01 (additive): stable per-pane UUID, exported to the shell as `WT_SESSION`. */
+  sessionId?: string;
 }
 
 export interface PtyHandle {
@@ -114,6 +118,8 @@ export interface Backend {
     onMaximizeChange(cb: (m: boolean) => void): () => void;
     /** Stage 07 (additive, desktop only): Acrylic/Mica behind a translucent window. */
     setEffect?(effect: 'none' | 'acrylic' | 'mica'): Promise<void>;
+    /** Fix 01 (additive, desktop only): native shadow + Windows 11 DWM corners for `appearance.cornerStyle`. */
+    setCornerStyle?(style: 'auto' | 'rounded' | 'square'): Promise<void>;
   };
   system: {
     openExternal(url: string): Promise<void>;
@@ -123,6 +129,8 @@ export interface Backend {
     onOpenRequest(cb: (r: { cwd?: string; profileId?: string }) => void): () => void;
     /** Stage 07 (additive, desktop only): path of the running exe (shown next to the Explorer integration switch). */
     exePath?(): Promise<string | null>;
+    /** Fix 01 (additive, desktop only): opens `<dataDir>/logs` (or the data folder) in Explorer. */
+    openPath?(target: 'logs' | 'data'): Promise<void>;
     /** Stage 07 (additive, desktop only): the frontend painted for the first time, so the native window may be shown. */
     appReady?(): Promise<void>;
     /** Stage 07 (additive, desktop only): files/folders dropped on the window; `pos` is in physical pixels. */

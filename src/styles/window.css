@@ -1,0 +1,82 @@
+/* Host-aware window chrome (Fix 01).
+   data-host="web"     → the simulated desktop window of the web preview (see chrome.css).
+   data-host="desktop" → the real native window (or ?host=desktop&os=win10|win11 in a browser): the app fills it edge to edge.
+   Corner strategy by OS:
+     win11 → DWM rounds + shadows the native window; the page draws radius 0 and a 1 px border.
+     win10 → transparent native window, no native shadow; the page rounds itself (anti-aliased CSS radius) and clips everything.
+   Radius is 0 when maximized / fullscreen / cornerStyle = square. No transitions on radius. */
+:root {
+  --window-radius: 0px;
+  --window-border: var(--border-strong);
+}
+:root[data-focused='false'] { --window-border: var(--border); }
+:root[data-host='desktop'] { --win-gap: 0px; }
+
+/* ---------- desktop: no outer page, no margins, transparent canvas ---------- */
+:root[data-host='desktop'],
+:root[data-host='desktop'] body,
+:root[data-host='desktop'] #root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+}
+/* browser emulation only: make the transparent corners visible for review */
+:root[data-host='desktop'][data-emulated='1'] { background: color-mix(in srgb, var(--accent) 22%, var(--bg-0)); }
+
+:root[data-host='desktop'] .window {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  box-shadow: none;
+  border-radius: var(--window-radius);
+  overflow: hidden;
+  isolation: isolate;
+  /* opacity only: a transform would reveal the transparent window edges for a moment */
+  animation-name: win-open-flat;
+}
+@keyframes win-open-flat { from { opacity: 0; } }
+
+/* the 1 px frame is a real border (snaps to whole device pixels → crisp at 125 % / 150 %), painted above every child */
+:root[data-host='desktop'] .window::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 90;
+  pointer-events: none;
+  border: 1px solid var(--window-border);
+  border-radius: inherit;
+}
+:root[data-host='desktop'][data-maximized='true'] .window::after,
+:root[data-host='desktop'][data-fullscreen='true'] .window::after { display: none; }
+
+/* Windows 10: radius drawn by the page. Menus, dialogs and toasts live outside .window, so the whole #root is clipped as well. */
+:root[data-host='desktop'][data-os='win10']:not([data-corners='square']):not([data-maximized='true']):not([data-fullscreen='true']) { --window-radius: 10px; }
+:root[data-host='desktop'][data-os='win10']:not([data-corners='square']):not([data-maximized='true']):not([data-fullscreen='true']) #root { clip-path: inset(0 round var(--window-radius)); }
+
+:root[data-host='desktop'] .closed-screen,
+:root[data-host='desktop'] .sb-badge { display: none !important; }
+
+/* ---------- PowerShell guard notice (in-pane card) ---------- */
+.guard-card {
+  position: absolute; z-index: 6; right: var(--s-4); bottom: var(--s-4); display: flex; align-items: flex-start; gap: var(--s-3);
+  width: min(380px, calc(100% - 2 * var(--s-4))); padding: var(--s-3) var(--s-3) var(--s-3) var(--s-4);
+  border-radius: var(--r-3); background: var(--bg-2); color: var(--text-1);
+  box-shadow: var(--shadow-lg), inset 0 0 0 1px var(--border-strong);
+  animation: fade-in var(--t-med) var(--ease-out);
+}
+.guard-card-ico { display: grid; place-items: center; flex: none; width: 28px; height: 28px; border-radius: var(--r-2); color: var(--success); background: color-mix(in srgb, var(--success) 14%, transparent); }
+.guard-card-body { flex: 1; min-width: 0; font: 400 12.5px/1.5 var(--font-ui); user-select: text; }
+.guard-card-body strong { display: block; margin-bottom: 2px; font-weight: 600; color: var(--text-0); }
+.guard-card-close { flex: none; display: grid; place-items: center; width: 24px; height: 24px; border-radius: var(--r-2); color: var(--text-2); transition: background var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out); }
+.guard-card-close:hover { background: var(--surface-hover); color: var(--text-0); }
+
+/* ---------- Advanced → diagnostics ---------- */
+.adv-diag { display: flex; align-items: center; justify-content: space-between; gap: var(--s-4); padding: var(--s-4); border-radius: var(--r-3); background: var(--bg-2); box-shadow: inset 0 0 0 1px var(--border); }
+.adv-diag h4 { margin: 0 0 2px; font: 600 13px var(--font-ui); color: var(--text-0); }
+.adv-diag p { margin: 0; font: 400 12.5px/1.5 var(--font-ui); color: var(--text-2); }
+.adv-diag-actions { display: flex; align-items: center; gap: var(--s-3); flex: none; }

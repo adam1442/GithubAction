@@ -27,6 +27,8 @@ import { termStatus } from './termStatus';
 import { hex6, mix } from '../theme/color';
 import { shortcutOf } from '../app/keybindings';
 import { iconSvg } from '../ui/icons';
+import { getProfile, saveProfile } from '../app/profiles';
+import { OutputTail, exitLine, isPowerShell, isWinGetCrash, newSessionId } from './powershellGuard';
 
 export interface TerminalViewOptions {
   backend: Backend;
@@ -98,6 +100,12 @@ export class TerminalView {
   private find: FindBar | null = null;
   private linkTip: HTMLDivElement | null = null;
   private focused = false;
+  /** WT_SESSION of this pane: stable across restarts of its shell. */
+  private readonly sessionId = newSessionId();
+  private spawnedAt = 0;
+  private tail: OutputTail | null = null;
+  private guardForced = false;
+  private guardRetried = false;
   private rtlActive = false;
   private mouseApp = false;
   private alt = false;
@@ -247,7 +255,7 @@ export class TerminalView {
     const { profile } = this.o;
     let pty: PtyHandle;
     try {
-      pty = await this.o.backend.spawn({ profileId: profile.id, profile, cwd: this.o.cwd || appStore.get().settings.startDirectory || undefined, cols: term.cols, rows: term.rows });
+      pty = await this.o.backend.spawn({ profileId: profile.id, profile: this.guardForced ? { ...profile, guardOverride: true } : profile, sessionId: this.sessionId, cwd: this.o.cwd || appStore.get().settings.startDirectory || undefined, cols: term.cols, rows: term.rows });
     } catch (err) {
       if (!this.disposed) this.showSpawnError(err);
       return;
@@ -258,12 +266,15 @@ export class TerminalView {
     counters.ptys++;
     if (!paneCwd(this.o.leafId)) void pty.getCwd().then((cwd) => { if (cwd && !this.disposed) setPaneCwd(this.o.leafId, cwd); }, () => undefined);
     this.exited = false;
+    this.spawnedAt = performance.now();
+    this.tail = isPowerShell(profile) ? new OutputTail() : null;
     // PTY → queue → ≤ 64 KB chunks per frame → term.write(cb) → pty.ack (flow control follows what the parser consumed)
     const pump = new OutputPump((chunk, done) => term.write(chunk, done), (n) => pty.ack(n));
     this.pump = pump;
     this.sessionOffs = [
       pty.onData((d) => {
         if (!this.visible && !this.hiddenFlagged) { this.hiddenFlagged = true; this.o.onHiddenOutput(); }
+        this.tail?.push(d, performance.now() - this.spawnedAt);
         pump.push(d);
       }),
       pty.onExit((code) => this.onExit(code)),
@@ -332,8 +343,42 @@ export class TerminalView {
     this.exited = true;
     clearRunning(this.o.leafId);
     this.pump?.flushNow();
+    const crashed = !this.guardRetried && this.tail !== null && isWinGetCrash(code, this.tail.text(), performance.now() - this.spawnedAt);
     this.endSession();
-    this.term.write(`\r\n\x1b[2m[process exited${code === null ? '' : ` with code ${code}`}] — press Enter to restart\x1b[0m`);
+    if (crashed) { void this.recoverFromWinGetCrash(); return; }
+    this.term.write(exitLine(code));
+  }
+
+  /** PowerShell 7 died at startup because of the WinGet "command not found" module: enable the guard for this profile and respawn ONCE. */
+  private async recoverFromWinGetCrash(): Promise<void> {
+    this.guardRetried = true;
+    this.guardForced = true;
+    saveProfile({ ...(getProfile(this.o.profile.id) ?? this.o.profile), guardOverride: true });
+    this.showGuardCard();
+    await this.restart();
+  }
+
+  private showGuardCard(): void {
+    const card = document.createElement('div');
+    card.className = 'guard-card';
+    card.setAttribute('role', 'status');
+    const ico = document.createElement('span');
+    ico.className = 'guard-card-ico';
+    ico.innerHTML = iconSvg('shieldCheck', 16);
+    const body = document.createElement('div');
+    body.className = 'guard-card-body';
+    const title = document.createElement('strong');
+    title.textContent = 'PowerShell was restarted';
+    body.append(title, 'PowerShell crashed because of the WinGet suggestions module. Kekenik enabled its compatibility guard and restarted the shell.');
+    const close = document.createElement('button');
+    close.className = 'guard-card-close';
+    close.setAttribute('aria-label', 'Dismiss');
+    close.innerHTML = iconSvg('x', 14);
+    const dismiss = (): void => card.remove();
+    close.addEventListener('click', () => { dismiss(); this.term.focus(); });
+    card.append(ico, body, close);
+    this.pane.append(card);
+    window.setTimeout(dismiss, 20_000);
   }
 
   async restart(): Promise<void> {

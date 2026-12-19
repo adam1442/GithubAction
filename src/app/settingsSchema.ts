@@ -51,12 +51,18 @@ export interface Settings {
   unfocusedOpacity: number;
   tabBar: 'top' | 'auto';
   roundedCorners: boolean;
+  /** Window corners of the desktop app: auto = native on Windows 11, drawn by the page on Windows 10. */
+  cornerStyle: 'auto' | 'rounded' | 'square';
   effects: EffectsLevel;
   vibrantAnsi: boolean;
   // Terminal
   scrollback: number;
   /** xterm accessibility tree for screen readers (off by default: DOM overhead). */
   screenReaderMode: boolean;
+  /** PowerShell Compatibility Guard (WinGet "command not found" module crash). `auto` behaves like `on`. */
+  guardWinGetCommandNotFound: 'auto' | 'on' | 'off';
+  /** Write KekenikData/logs/spawn.log (profile, executable, arguments, environment variable names, exit codes). */
+  diagnosticsLog: boolean;
   scrollSensitivity: number;
   fastScrollSensitivity: number;
   fastScrollModifier: 'alt' | 'ctrl' | 'shift' | 'none';
@@ -139,10 +145,13 @@ export const defaultSettings: Settings = {
   unfocusedOpacity: 0.82,
   tabBar: 'top',
   roundedCorners: true,
+  cornerStyle: 'auto',
   effects: 'auto',
   vibrantAnsi: false,
   scrollback: 5000,
   screenReaderMode: false,
+  guardWinGetCommandNotFound: 'auto',
+  diagnosticsLog: true,
   scrollSensitivity: 1,
   fastScrollSensitivity: 5,
   fastScrollModifier: 'alt',
@@ -212,8 +221,8 @@ export const FIELDS: Record<ScalarKey, Field> = {
   cursorBlinkStopSec: { t: 'num', min: 0, max: 600, int: true }, cursorColor: { t: 'color' },
   windowOpacity: { t: 'num', min: 0.5, max: 1 }, backgroundBlur: { t: 'bool' }, panePadding: { t: 'num', min: 0, max: 40, int: true },
   showPaneTitles: { t: 'bool' }, unfocusedOpacity: { t: 'num', min: 0.5, max: 1 }, tabBar: { t: 'enum', v: ['top', 'auto'] },
-  roundedCorners: { t: 'bool' }, effects: { t: 'enum', v: ['full', 'balanced', 'minimal', 'auto'] }, vibrantAnsi: { t: 'bool' },
-  scrollback: { t: 'num', min: 100, max: 100000, int: true }, screenReaderMode: { t: 'bool' }, scrollSensitivity: { t: 'num', min: 0.1, max: 10 },
+  roundedCorners: { t: 'bool' }, cornerStyle: { t: 'enum', v: ['auto', 'rounded', 'square'] }, effects: { t: 'enum', v: ['full', 'balanced', 'minimal', 'auto'] }, vibrantAnsi: { t: 'bool' },
+  scrollback: { t: 'num', min: 100, max: 100000, int: true }, screenReaderMode: { t: 'bool' }, guardWinGetCommandNotFound: { t: 'enum', v: ['auto', 'on', 'off'] }, diagnosticsLog: { t: 'bool' }, scrollSensitivity: { t: 'num', min: 0.1, max: 10 },
   fastScrollSensitivity: { t: 'num', min: 1, max: 20 }, fastScrollModifier: { t: 'enum', v: ['alt', 'ctrl', 'shift', 'none'] },
   bell: { t: 'enum', v: ['none', 'visual', 'sound'] }, copyOnSelect: { t: 'bool' },
   rightClick: { t: 'enum', v: ['copy-paste', 'menu', 'paste'] }, pasteWarnMultiline: { t: 'bool' }, pasteTrim: { t: 'bool' },

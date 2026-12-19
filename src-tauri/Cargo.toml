@@ -17,6 +17,8 @@ crate-type = ["rlib"]
 
 [features]
 default = []
+# Opt-in: put the shells into a kill-on-close Job Object (off by default, see docs/ARCHITECTURE.md → Fix 01).
+job-object = ["kekenik-core/job-object"]
 # Optional: ask WebView2 to trim its memory while the window is minimised/hidden (untested; off by default).
 webview2-low-memory = ["dep:webview2-com", "dep:windows"]
 

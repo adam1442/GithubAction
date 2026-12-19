@@ -1,3 +1,4 @@
+import './app/hostEnv';
 import { markOnce } from './app/perf';
 markOnce('app-start');
 import '@xterm/xterm/css/xterm.css';
@@ -13,6 +14,7 @@ import './styles/polish.css';
 import './styles/git.css';
 import './styles/stage06.css';
 import './styles/desktop.css';
+import './styles/window.css';
 import { bootstrap } from './app/bootstrap';
 import { DEBUG } from './app/debugFlag';
 import { getBackend } from './backend';

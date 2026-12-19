@@ -20,6 +20,7 @@ import { installGlobalKeybindings } from './keybindings';
 import { installPersistence, restoreWorkspace } from './persistence';
 import { initProfiles } from './profiles';
 import { initSettings } from './settings';
+import { installWindowChrome } from './windowChrome';
 import { appStore } from './store';
 import { openModal } from './ui';
 
@@ -38,6 +39,7 @@ export async function bootstrap(): Promise<void> {
   });
   appStore.set({ backendKind: backend.kind, maximized: await backend.window.isMaximized() });
   backend.window.onMaximizeChange((m) => appStore.set({ maximized: m }));
+  installWindowChrome(backend);
   if (backend.kind === 'mock') {
     mockWindowStore.subscribe((s) => {
       appStore.set({ closed: s.closed });

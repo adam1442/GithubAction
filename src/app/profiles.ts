@@ -12,7 +12,7 @@ interface ProfilesFile {
   defaultId?: string;
 }
 
-const EDITABLE: (keyof ProfileDef)[] = ['name', 'args', 'cwd', 'env', 'icon', 'color', 'accent', 'themeId', 'fontSize', 'hidden'];
+const EDITABLE: (keyof ProfileDef)[] = ['name', 'args', 'cwd', 'env', 'icon', 'color', 'accent', 'themeId', 'fontSize', 'hidden', 'guardOverride'];
 let backendRef: Backend | null = null;
 let detected: ProfileDef[] = [];
 let file: ProfilesFile = { version: 1, custom: [], overrides: {}, order: [] };

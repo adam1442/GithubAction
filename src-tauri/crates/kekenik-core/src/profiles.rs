@@ -24,6 +24,9 @@ pub struct ProfileDef {
     pub color: Option<String>,
     #[serde(default)]
     pub detected: bool,
+    /// Set by the UI after PowerShell crashed with the WinGet module signature; forces the compatibility guard for this profile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guard_override: Option<bool>,
 }
 
 fn def(id: &str, name: &str, kind: &str, command: &Path, args: &[&str], icon: &str, color: &str) -> ProfileDef {
@@ -38,6 +41,7 @@ fn def(id: &str, name: &str, kind: &str, command: &Path, args: &[&str], icon: &s
         icon: Some(icon.to_string()),
         color: Some(color.to_string()),
         detected: true,
+        guard_override: None,
     }
 }
 

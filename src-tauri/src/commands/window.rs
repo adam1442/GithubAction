@@ -1,4 +1,5 @@
-use crate::state::Shared;
+use crate::state::{lock, Shared};
+use kekenik_core::winui;
 use std::sync::atomic::Ordering;
 use tauri::{State, WebviewWindow};
 
@@ -76,4 +77,36 @@ pub async fn set_window_effect(window: WebviewWindow, effect: String) -> Result<
         let _ = (window, effect);
         Ok(())
     }
+}
+
+/// Native Windows 11 frame: DWM rounds the corners (or not) and the DWM border is switched off (the page draws a 1 px border).
+pub fn apply_native_frame(window: &WebviewWindow, round: bool) {
+    #[cfg(windows)]
+    {
+        if let Ok(hwnd) = window.hwnd() {
+            winui::apply_native_frame(hwnd.0 as isize, round);
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (window, round);
+    }
+}
+
+/// `auto` | `rounded` | `square`. Windows 10: native shadow only for `square` (the page rounds itself). Windows 11: DWM rounding.
+#[tauri::command]
+pub async fn set_corner_style(window: WebviewWindow, state: State<'_, Shared>, style: String) -> Result<(), String> {
+    let plan = winui::plan(winui::windows_build(), winui::CornerStyle::parse(&style));
+    {
+        let mut current = lock(&state.chrome);
+        if *current == Some((plan.shadow, plan.native_round)) {
+            return Ok(());
+        }
+        *current = Some((plan.shadow, plan.native_round));
+    }
+    window.set_shadow(plan.shadow).map_err(e)?;
+    if plan.win11 {
+        apply_native_frame(&window, plan.native_round);
+    }
+    Ok(())
 }

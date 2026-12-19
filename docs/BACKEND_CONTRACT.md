@@ -157,3 +157,13 @@ New setting keys the Rust side **reads from `settings.json`**: `gitPath` (git ex
 | `system.onOpenRequest` | event `open-request` + `take_initial_open_request` (first launch, taken once) | implemented, UNVERIFIED |
 | `system.onFileDrop/pathKinds` | webview drag-drop event, `paths_are_dirs` | implemented, UNVERIFIED |
 | visibility hook | `eval("window.onVisibilityChange(bool)")` from window events | implemented, UNVERIFIED |
+
+
+## Fix 01 — additive members (nothing above changed)
+- `SpawnOptions.sessionId?: string` — stable per-pane UUID; the backend exports it as `WT_SESSION` (generated when absent).
+- `ProfileDef.guardOverride?: boolean` — set by the UI after a detected PowerShell WinGet-module crash; forces the PowerShell Compatibility Guard for that profile (wins over the setting).
+- `window.setCornerStyle?('auto'|'rounded'|'square')` → command `set_corner_style`: Windows 11 → DWM corner preference; Windows 10 → native shadow only for `square`.
+- `system.openPath?('logs'|'data')` → command `open_data_path`: opens `<dataDir>/logs` or `<dataDir>` in Explorer (no other path can be requested).
+- Settings keys the Rust side reads from `settings.json`: `guardWinGetCommandNotFound` (`auto`|`on`|`off`, default `auto` = on), `diagnosticsLog` (default `true`), `cornerStyle` (`auto`|`rounded`|`square`, read at window creation).
+- Spawn contract: the child inherits the complete parent environment (no clearing, case-insensitive names); the backend only adds `TERM_PROGRAM`, `TERM_PROGRAM_VERSION`, `COLORTERM`, `WT_SESSION` (+ `TERM` for bash / WSL / unknown shells, never for PowerShell or cmd), and removes `WEBVIEW2_*`. No Job Object unless built with `--features job-object`.
+- Rust injects `window.__KEKENIK_ENV__ = {os:'win10'|'win11', build:number}` before page scripts (`initialization_script`).
