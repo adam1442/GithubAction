@@ -1,7 +1,7 @@
 import { invoke, Channel } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
-import type { Backend, GitBranchInfo, GitLogEntry, GitStatus, ProfileDef, PtyHandle, SpawnOptions } from './types';
+import type { Backend, GitBranchInfo, GitLogEntry, GitStatus, ProfileDef, PtyCommandEvent, PtyHandle, PtyState, SpawnOptions } from './types';
 
 /**
  * Desktop backend: implements docs/BACKEND_CONTRACT.md on top of the Rust commands in src-tauri/src/commands/*.
@@ -45,6 +45,16 @@ function subscribe<T>(event: string, cb: (payload: T) => void): () => void {
   return () => { dead = true; off?.(); };
 }
 
+/** Backend-side OSC 133 C / D, dispatched per PTY id (one global listener pair). */
+const commandHandlers = new Map<string, Set<(e: PtyCommandEvent) => void>>();
+let commandListening = false;
+function listenCommands(): void {
+  if (commandListening) return;
+  commandListening = true;
+  subscribe<{ id: string }>('command-started', (p) => commandHandlers.get(p.id)?.forEach((cb) => cb({ kind: 'started' })));
+  subscribe<{ id: string; exitCode: number | null; durationMs: number }>('command-finished', (p) => commandHandlers.get(p.id)?.forEach((cb) => cb({ kind: 'finished', exitCode: p.exitCode, durationMs: p.durationMs })));
+}
+
 async function spawnPty(o: SpawnOptions): Promise<PtyHandle> {
   const channel = new Channel<unknown>();
   const dataCbs = new Set<(d: Uint8Array) => void>();
@@ -70,6 +80,7 @@ async function spawnPty(o: SpawnOptions): Promise<PtyHandle> {
     if (m && typeof m === 'object' && 'exit' in m) {
       const code = (m as { exit: number | null }).exit;
       exited = true;
+      commandHandlers.delete(id);
       exitCode = typeof code === 'number' ? code : null;
       for (const cb of [...exitCbs]) cb(exitCode);
       exitCbs.clear();
@@ -81,6 +92,8 @@ async function spawnPty(o: SpawnOptions): Promise<PtyHandle> {
     opts: { profileId: o.profileId, cwd: o.cwd, cols: o.cols, rows: o.rows, env: o.env, profile: o.profile, sessionId: o.sessionId, origin: o.origin, cwdSource: o.cwdSource },
     onEvent: channel,
   });
+
+  listenCommands();
 
   // ordered, coalesced writes: one invoke in flight, everything typed meanwhile goes out as one buffer
   let queue: Uint8Array[] = [];
@@ -101,11 +114,11 @@ async function spawnPty(o: SpawnOptions): Promise<PtyHandle> {
     }
   };
 
-  // acks are summed per tick: xterm acknowledges per chunk, the backend only needs the running total
+  // acks are summed per microtask: xterm acknowledges per chunk, the backend only needs the running total (no timers: a hidden page throttles them)
   let ackPending = 0;
-  let ackTimer: number | null = null;
+  let ackScheduled = false;
   const flushAck = (): void => {
-    ackTimer = null;
+    ackScheduled = false;
     const bytes = ackPending;
     ackPending = 0;
     if (bytes > 0 && !exited) void invoke('pty_ack', { id, bytes }).catch(() => undefined);
@@ -139,6 +152,8 @@ async function spawnPty(o: SpawnOptions): Promise<PtyHandle> {
       void flushWrites();
     },
     resize(cols, rows) {
+      // a hidden / collapsed pane reports 0×0 or 1×N: never reflow the console with that
+      if (!Number.isFinite(cols) || !Number.isFinite(rows) || cols < 2 || rows < 1) return;
       const key = `${cols}x${rows}`;
       if (exited || key === lastSize) return;
       lastSize = key;
@@ -146,7 +161,18 @@ async function spawnPty(o: SpawnOptions): Promise<PtyHandle> {
     },
     ack(bytes) {
       ackPending += bytes;
-      if (ackTimer === null) ackTimer = window.setTimeout(flushAck, 0);
+      if (!ackScheduled) { ackScheduled = true; queueMicrotask(flushAck); }
+    },
+    resume() { if (!exited) void invoke('pty_resume', { id }).catch(() => undefined); },
+    async state() {
+      if (exited) return null;
+      try { return await invoke<PtyState | null>('pty_state', { id }); } catch { return null; }
+    },
+    onCommand(cb) {
+      let set = commandHandlers.get(id);
+      if (!set) { set = new Set(); commandHandlers.set(id, set); }
+      set.add(cb);
+      return () => { commandHandlers.get(id)?.delete(cb); };
     },
     async kill() {
       if (exited) return;
@@ -195,6 +221,9 @@ export function createTauriBackend(): Backend {
       setAlwaysOnTop: (onTop) => call<void>('win_set_always_on_top', { onTop }),
       startDragging: () => call<void>('win_start_dragging'),
       onMaximizeChange: (cb) => subscribe<boolean>('maximize-change', cb),
+      onCloseRequested: (cb) => subscribe<{ running: number }>('close-requested', cb),
+      closePromptAck: () => call<void>('close_prompt_ack'),
+      closeForce: () => call<void>('win_close_force'),
       setEffect: (effect) => call<void>('set_window_effect', { effect }),
       setCornerStyle: (style) => call<void>('set_corner_style', { style }),
     },
@@ -205,6 +234,8 @@ export function createTauriBackend(): Backend {
       exePath: () => call<string | null>('exe_path'),
       openPath: (target) => call<void>('open_data_path', { target }),
       appReady: () => call<void>('app_ready'),
+      setUiState: (visible, focused) => { void invoke('pty_set_ui_state', { visible, focused }).catch(() => undefined); },
+      logFrontend: (level, message) => { void invoke('log_frontend', { level, message }).catch(() => undefined); },
       pathKinds: (paths) => call<boolean[]>('paths_are_dirs', { paths }),
       explorerIntegration: {
         supported: true,

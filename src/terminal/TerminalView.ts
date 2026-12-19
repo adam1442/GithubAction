@@ -1,8 +1,8 @@
-import { attachShellIntegration, clearRunning, paneCwd, paneShell, setPaneCwd } from './shellIntegration';
+import { applyBackendRunning, attachShellIntegration, cleanTitle, clearRunning, onCommandFinished, paneCwd, paneShell, setPaneCwd } from './shellIntegration';
 import { cwdProfileKind, wslDistroOf, type CwdContext } from './cwd';
 import { takeLeafMeta } from '../app/spawnCwd';
 import { flavorOf, formatDrop } from './dropPaths';
-import type { Backend, ProfileDef, PtyHandle } from '../backend/types';
+import type { Backend, ProfileDef, PtyCommandEvent, PtyHandle } from '../backend/types';
 import { runCommand } from '../app/commands';
 import { matchCommand } from '../app/keybindings';
 import { appStore } from '../app/store';
@@ -20,7 +20,8 @@ import { lineCount, sanitizePaste, trimTrailingSpaces } from './clipboard';
 import { overlayFontStack } from './fonts';
 import { OutputPump } from './outputPump';
 import { BIG_PASTE, PASTE_CHUNK, fmtBytes, sliceEnd, writeClipboardLarge, yieldToMain } from './bigText';
-import { onVisibility } from '../app/visibility';
+import { isAppVisible, onVisibility } from '../app/visibility';
+import { registerFlow, unregisterFlow } from './flowStats';
 import { markOnce } from '../app/perf';
 import { FindBar } from './findBar';
 import { linkAtPoint, registerLinkProvider, type LinkMatch } from './links';
@@ -46,6 +47,8 @@ export interface TerminalViewOptions {
   onBell(): void;
   /** Fired once per hidden period when output arrives while the pane is not visible. */
   onHiddenOutput(): void;
+  /** A command finished (backend OSC 133 D): drives the background-tab badge and the in-app notice. */
+  onCommandDone?(exitCode: number | null, durationMs: number): void;
 }
 
 const MOUSE_MODES = new Set([9, 1000, 1001, 1002, 1003]);
@@ -91,6 +94,8 @@ export class TerminalView {
   private exited = false;
   private visible = false;
   private hiddenFlagged = false;
+  /** True when the backend reports command start/finish itself (desktop); otherwise the OSC stream is the only source. */
+  private backendEvents = false;
   private disposed = false;
   private highlighter: SemanticHighlighter | null = null;
   private ligatureId: number | null = null;
@@ -146,10 +151,18 @@ export class TerminalView {
 
     this.bag.add(term.onData((d) => this.onInput(d)));
     this.bag.add(term.onBinary((d) => this.pty?.write(Uint8Array.from(d, (ch) => ch.charCodeAt(0)))));
-    this.bag.add(term.onTitleChange((t) => this.o.onTitle(t)));
+    this.bag.add(term.onTitleChange((t) => this.o.onTitle(cleanTitle(t))));
     this.bag.add(attachShellIntegration(term, this.o.leafId, this.o.cwd ?? null, this.cwdContext()));
     this.bag.add(term.onBell(() => this.ring()));
-    this.bag.add(term.onResize(({ cols, rows }) => { this.pty?.resize(cols, rows); this.o.onResize(cols, rows); }));
+    term.options.linkHandler = {
+      allowNonHttpProtocols: true,
+      activate: (_e, uri) => {
+        const safe = /^(https?|file):/i.test(uri);
+        if (!safe && !window.confirm(`Open this link?\n\n${uri.slice(0, 300)}`)) return;
+        void this.o.backend.system.openExternal(uri).catch(() => undefined);
+      },
+    };
+    this.bag.add(term.onResize(({ cols, rows }) => { this.sendSize(); this.o.onResize(cols, rows); }));
     term.attachCustomKeyEventHandler((e) => this.handleKey(e));
 
     this.bag.on(this.pane, 'mousedown', (e) => {
@@ -194,6 +207,8 @@ export class TerminalView {
     this.bag.add(term.onData(() => this.armBlink()));
     this.bag.add(settingsApi.subscribe((s) => { this.applySettings(s); this.armBlink(); }));
     this.bag.add(onVisibility((v) => this.onAppVisible(v)));
+    this.bag.on(window, 'focus', () => this.syncBackend());
+    this.bag.add(onCommandFinished((e) => { if (e.leafId === this.o.leafId && !this.backendEvents) this.o.onCommandDone?.(e.exitCode, e.durationMs ?? 0); }));
     this.bag.add(onThemeChange(() => this.refreshTheme()));
 
     this.rtl = new RtlOverlay(term, rtlOptionsFrom(appStore.get().settings));
@@ -284,9 +299,11 @@ export class TerminalView {
     this.exited = false;
     this.spawnedAt = performance.now();
     this.tail = isPowerShell(profile) ? new OutputTail() : null;
-    // PTY → queue → ≤ 64 KB chunks per frame → term.write(cb) → pty.ack (flow control follows what the parser consumed)
-    const pump = new OutputPump((chunk, done) => term.write(chunk, done), (n) => pty.ack(n));
+    // PTY → microtask merge → ≤ 64 KB term.write(cb) → pty.ack. No rAF / timers / focus checks anywhere on this path (Fix 03).
+    const pump = new OutputPump({ write: (chunk, done) => term.write(chunk, done), ack: (n) => pty.ack(n), isHidden: () => !isAppVisible() });
     this.pump = pump;
+    registerFlow(this.o.leafId, pump, pty);
+    this.backendEvents = typeof pty.onCommand === 'function';
     this.sessionOffs = [
       pty.onData((d) => {
         if (!this.visible && !this.hiddenFlagged) { this.hiddenFlagged = true; this.o.onHiddenOutput(); }
@@ -294,8 +311,33 @@ export class TerminalView {
         pump.push(d);
       }),
       pty.onExit((code) => this.onExit(code)),
-      () => { pump.dispose(); if (this.pump === pump) this.pump = null; },
+      pty.onCommand?.((e) => this.onBackendCommand(e)) ?? (() => undefined),
+      () => { pump.dispose(); unregisterFlow(this.o.leafId, pump); if (this.pump === pump) this.pump = null; },
     ];
+  }
+
+  /** PTY resize guard: never from a hidden / minimised / 0-sized pane, never with a degenerate size. */
+  private sendSize(): void {
+    const { cols, rows } = this.term;
+    if (!this.pty || !isAppVisible() || !Number.isFinite(cols) || !Number.isFinite(rows) || cols < 2 || rows < 1) return;
+    if (this.pane.offsetWidth === 0 || this.pane.offsetHeight === 0) return;
+    this.pty.resize(cols, rows);
+  }
+
+  private onBackendCommand(e: PtyCommandEvent): void {
+    if (e.kind === 'started') { applyBackendRunning(this.o.leafId, true, null, null); return; }
+    applyBackendRunning(this.o.leafId, false, e.exitCode, e.durationMs);
+    this.o.onCommandDone?.(e.exitCode, e.durationMs);
+  }
+
+  /** The backend is authoritative for "is a command running": flush its queue and correct a stale spinner. */
+  private syncBackend(): void {
+    const pty = this.pty;
+    if (!pty || this.disposed) return;
+    pty.resume?.();
+    void pty.state?.().then((s) => {
+      if (s && !this.disposed && this.pty === pty && s.running !== !!paneShell.get()[this.o.leafId]?.commandRunning) applyBackendRunning(this.o.leafId, s.running, s.lastExit, s.lastDurationMs);
+    }, () => undefined);
   }
 
   /** Friendly in-pane card when the profile's process cannot be started. */
@@ -338,15 +380,16 @@ export class TerminalView {
     this.errorCard = null;
   }
 
-  /** Window shown again: ONE catch-up pass (highlighter, repaint, RTL overlay); while hidden none of these ran. */
+  /** Window shown again: ONE catch-up pass (backend state, highlighter, repaint, RTL overlay, last valid PTY size); while hidden none of these ran. */
   private onAppVisible(visible: boolean): void {
-    this.pump?.rearm();
     if (!visible || this.disposed) return;
+    this.syncBackend();
     this.highlighter?.setVisible(this.visible);
     if (!this.visible) return;
     this.term.refresh(0, Math.max(0, this.term.rows - 1));
     this.rtl?.invalidate();
     this.bundle.scheduleFit();
+    this.sendSize();
   }
 
   private endSession(): void {

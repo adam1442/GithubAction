@@ -54,6 +54,12 @@ export function paneCwdInfo(leafId: string): ParsedCwd | null {
 }
 /** The shell went away mid-command: never leave the spinner / typing guard stuck. */
 export const clearRunning = (leafId: string): void => patch(leafId, { commandRunning: false });
+/** Backend (Rust OSC 133 scanner / `pty_state`) corrects the running flag even when the page was throttled; never fires listeners. */
+export function applyBackendRunning(leafId: string, running: boolean, exitCode: number | null, durationMs: number | null): void {
+  patch(leafId, running ? { commandRunning: true } : { commandRunning: false, lastExitCode: exitCode, lastCommandDuration: durationMs });
+}
+/** Window titles come from the program: strip control characters, cap the length. */
+export const cleanTitle = (t: string): string => t.replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, ' ').trim().slice(0, 120);
 export const paneCwd = (leafId: string): string | null => paneShell.get()[leafId]?.cwd ?? null;
 
 /** `A` prompt start · `B` prompt end · `C` command executed · `D[;code]` command finished. */
@@ -88,7 +94,7 @@ export function attachShellIntegration(term: Terminal, leafId: string, initialCw
       }
       return true;
     }),
-    term.onTitleChange((title) => patch(leafId, { title })),
+    term.onTitleChange((title) => patch(leafId, { title: cleanTitle(title) })),
   ];
   return {
     dispose() {

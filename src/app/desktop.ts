@@ -5,6 +5,11 @@ import { newTab } from './actions';
 import { getController } from './controller';
 import { visibleProfiles } from './profiles';
 import { appStore } from './store';
+import { openModal } from './ui';
+import { isAppVisible, onVisibility } from './visibility';
+import { paneShell } from '../terminal/shellIntegration';
+import { leaves } from '../layout/paneTree';
+import { tabLabel } from '../ui/menus';
 
 /** Everything that only exists in the desktop shell: native feel, resize edges, file drops, Explorer / second-instance requests, blur. */
 export function installDesktop(backend: Backend): void {
@@ -15,6 +20,8 @@ export function installDesktop(backend: Backend): void {
   installFileDrop(backend);
   installOpenRequests(backend);
   installWindowEffect(backend);
+  installUiState(backend);
+  installCloseGuard(backend);
   signalReady(backend);
 }
 
@@ -115,4 +122,22 @@ function signalReady(backend: Backend): void {
   };
   window.requestAnimationFrame(() => window.setTimeout(ready, 0));
   window.setTimeout(ready, 1200);
+}
+
+/** Secondary signal for the backend's flow control: the page's own visibility / focus (event-driven, no polling). */
+function installUiState(backend: Backend): void {
+  const report = (): void => backend.system.setUiState?.(isAppVisible(), document.hasFocus());
+  onVisibility(report);
+  window.addEventListener('focus', report);
+  window.addEventListener('blur', report);
+}
+
+/** The native close button while commands run: list them, stop them only after confirmation (Rust waits for the ack, then closes anyway). */
+function installCloseGuard(backend: Backend): void {
+  backend.window.onCloseRequested?.(() => {
+    void backend.window.closePromptAck?.();
+    const shell = paneShell.get();
+    const items = appStore.get().workspace.tabs.flatMap((tab) => leaves(tab.root).filter((l) => shell[l.id]?.commandRunning).map(() => tabLabel(tab)));
+    openModal({ kind: 'confirmClose', items: items.length ? items : ['A command'], confirm: () => { void backend.window.closeForce?.(); } });
+  });
 }

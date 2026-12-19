@@ -4,10 +4,14 @@ import type { Backend } from '../backend/types';
 export const BIG_COPY = 1 << 20;
 /** Pastes above this size are sent to the PTY in PASTE_CHUNK slices with a yield between them. */
 export const BIG_PASTE = 64 * 1024;
-export const PASTE_CHUNK = 16 * 1024;
+export const PASTE_CHUNK = 4 * 1024;
 const SLICE = 256 * 1024;
 
-export const yieldToMain = (): Promise<void> => new Promise((resolve) => { window.setTimeout(resolve, 0); });
+/** One macrotask hop through a MessageChannel: unlike `setTimeout(0)` it is neither clamped nor throttled while the window is in the background. */
+const hopChannel = new MessageChannel();
+const hopWaiters: (() => void)[] = [];
+hopChannel.port1.onmessage = () => { hopWaiters.shift()?.(); };
+export const yieldToMain = (): Promise<void> => new Promise((resolve) => { hopWaiters.push(resolve); hopChannel.port2.postMessage(0); });
 
 /** End index for a slice starting at `from`, never cutting a surrogate pair in half. */
 export function sliceEnd(text: string, from: number, size: number): number {

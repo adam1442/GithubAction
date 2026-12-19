@@ -27,6 +27,20 @@ pub async fn win_close(window: WebviewWindow) -> Result<(), String> {
     window.close().map_err(e)
 }
 
+/// Close after the user confirmed the "commands are still running" prompt.
+#[tauri::command]
+pub async fn win_close_force(window: WebviewWindow, state: State<'_, Shared>) -> Result<(), String> {
+    state.force_close.store(true, Ordering::SeqCst);
+    window.close().map_err(e)
+}
+
+/// The page is showing the close prompt (without this ack the window closes by itself after 2 s).
+#[tauri::command]
+pub async fn close_prompt_ack(state: State<'_, Shared>) -> Result<(), String> {
+    state.close_ack.store(true, Ordering::SeqCst);
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn win_start_dragging(window: WebviewWindow) -> Result<(), String> {
     window.start_dragging().map_err(e)

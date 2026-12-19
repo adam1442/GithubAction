@@ -1,0 +1,14 @@
+/* Fix 03: background command badge (✓ / ✗ on a tab) and the close prompt list. No animation: it appears with the event. */
+.tab-done {
+  flex: none; display: inline-grid; place-items: center; width: 14px; height: 14px; border-radius: 50%;
+  color: var(--on-accent, #fff);
+}
+.tab-done.is-ok { background: var(--success); }
+.tab-done.is-fail { background: var(--danger); }
+.cc-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; max-height: 220px; overflow: auto; }
+.cc-list li {
+  display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-radius: var(--radius-sm, 8px);
+  background: var(--surface-active); color: var(--text-1); font-size: 13px;
+}
+.cc-list li::before { content: ''; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--warn); }
+.cc-hint { margin: 12px 2px 0; color: var(--text-2); font-size: 12.5px; }

@@ -18,6 +18,7 @@ export interface TabViewHost {
   title(tabId: string, leafId: string, title: string): void;
   size(tabId: string, leafId: string, cols: number, rows: number): void;
   hiddenOutput(tabId: string): void;
+  commandDone(tabId: string, exitCode: number | null, durationMs: number): void;
   bell(tabId: string): void;
   split(tabId: string, leafId: string, dir: Dir): void;
   closePane(tabId: string, leafId: string): void;
@@ -144,6 +145,7 @@ class LeafView {
         onResize: (c, r) => h.size(this.tabId, this.leaf.id, c, r),
         onBell: () => h.bell(this.tabId),
         onHiddenOutput: () => h.hiddenOutput(this.tabId),
+        onCommandDone: (code, ms) => h.commandDone(this.tabId, code, ms),
       });
       if (this.disposed) { view.dispose(); return; }
       this.view = view;

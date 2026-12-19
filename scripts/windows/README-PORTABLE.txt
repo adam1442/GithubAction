@@ -51,3 +51,10 @@ TROUBLESHOOTING
 UNINSTALL
   1. Switch the Explorer integration off (Settings, or scripts\uninstall-context-menu.ps1).
   2. Close the app and delete the folder. Nothing else is left on the PC.
+
+TROUBLESHOOTING - a command seems to hang when the window is in the background
+- Kekenik keeps every shell running at full speed while minimised / covered / unfocused and replays the output when you return.
+- Settings > Advanced > "Keep working in the background" (default on, needs a restart) stops WebView2 from throttling a hidden window.
+- Settings > Advanced > "Background buffer" sets how much output each terminal may collect while hidden (default 64 MB).
+- Command palette > "Show PTY flow stats" prints the byte counters and the backend mode (active / background / stalled).
+- Crashes and script errors are written to KekenikData\logs\app.log (capped), shell starts to spawn.log.

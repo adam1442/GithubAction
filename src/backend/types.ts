@@ -34,6 +34,25 @@ export interface SpawnOptions {
   cwdSource?: string;
 }
 
+/** Fix 03: Rust's view of a PTY (`pty_state`). */
+export interface PtyState {
+  running: boolean;
+  lastExit: number | null;
+  lastDurationMs: number | null;
+  commands: number;
+  mode: 'active' | 'background' | 'stalled';
+  queued: number;
+  unacked: number;
+  totalIn: number;
+  totalOut: number;
+  totalAcked: number;
+  stalls: number;
+  capHits: number;
+}
+
+/** Fix 03: OSC 133 C / D as seen by the backend itself (arrives even while the page is throttled). */
+export type PtyCommandEvent = { kind: 'started' } | { kind: 'finished'; exitCode: number | null; durationMs: number };
+
 export interface PtyHandle {
   id: string;
   onData(cb: (data: Uint8Array) => void): () => void;
@@ -42,6 +61,12 @@ export interface PtyHandle {
   resize(cols: number, rows: number): void;
   /** Flow control: call with the byte length after xterm's write callback fired. */
   ack(bytes: number): void;
+  /** Fix 03 (desktop): the page is alive again — flush the backend's background queue. */
+  resume?(): void;
+  /** Fix 03 (desktop): running flag + flow counters from Rust. */
+  state?(): Promise<PtyState | null>;
+  /** Fix 03 (desktop): command started / finished according to the backend's own OSC 133 scanner. */
+  onCommand?(cb: (e: PtyCommandEvent) => void): () => void;
   kill(): Promise<void>;
   getCwd(): Promise<string | null>;
   /** Fix 02 (additive): the directory the backend actually started the shell in (validated; may differ from the request). */
@@ -121,6 +146,10 @@ export interface Backend {
     setAlwaysOnTop(v: boolean): Promise<void>;
     startDragging(): Promise<void>;
     onMaximizeChange(cb: (m: boolean) => void): () => void;
+    /** Fix 03 (desktop): a close was requested while commands run; answer with `closePromptAck`, then `closeForce` on confirm. */
+    onCloseRequested?(cb: (e: { running: number }) => void): () => void;
+    closePromptAck?(): Promise<void>;
+    closeForce?(): Promise<void>;
     /** Stage 07 (additive, desktop only): Acrylic/Mica behind a translucent window. */
     setEffect?(effect: 'none' | 'acrylic' | 'mica'): Promise<void>;
     /** Fix 01 (additive, desktop only): native shadow + Windows 11 DWM corners for `appearance.cornerStyle`. */
@@ -142,6 +171,10 @@ export interface Backend {
     openPath?(target: 'logs' | 'data'): Promise<void>;
     /** Stage 07 (additive, desktop only): the frontend painted for the first time, so the native window may be shown. */
     appReady?(): Promise<void>;
+    /** Fix 03 (desktop): the page's visibility / focus (secondary signal for the backend's flow control). */
+    setUiState?(visible: boolean, focused: boolean): void;
+    /** Fix 03 (desktop): forwards a frontend error to KekenikData/logs/app.log. */
+    logFrontend?(level: string, message: string): void;
     /** Stage 07 (additive, desktop only): files/folders dropped on the window; `pos` is in physical pixels. */
     /** Stage 07 (additive, desktop only): for each path, whether it is a directory. */
     pathKinds?(paths: string[]): Promise<boolean[]>;

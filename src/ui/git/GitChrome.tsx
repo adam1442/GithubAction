@@ -80,12 +80,18 @@ export function GitSegment() {
 export function TabGit({ tab }: { tab: Tab }) {
   const show = useStore(appStore, (s) => s.settings.gitEnabled && s.settings.gitShowInTabs);
   const { cwd, running } = useTabShell(tab, leaves(tab.root).map((l) => l.id));
+  const done = useStore(appStore, (s) => s.flags[tab.id]?.done);
   const snap = useGitSnap(show ? cwd : null);
   const st = snap.status;
   const tone = !st ? '' : st.conflicted.length ? 'conflict' : st.staged.length + st.unstaged.length + st.untracked.length ? 'dirty' : 'clean';
   return (
     <>
       {running && <span class="tab-spin" role="status" aria-label="Command running" />}
+      {!running && done && (
+        <span class={`tab-done ${done.ok ? 'is-ok' : 'is-fail'}`} role="status" aria-label={done.ok ? 'Command finished' : 'Command failed'} data-tip={`${done.ok ? 'Finished' : 'Failed'} · ${Math.max(1, Math.round(done.ms / 1000))} s`}>
+          <Icon name={done.ok ? 'check' : 'alertCircle'} size={9} stroke={2.4} />
+        </span>
+      )}
       {show && st && (
         <span class="tab-git" data-tip={`${st.branch ?? st.head} · ${tone === 'clean' ? 'clean' : tone === 'conflict' ? 'conflicts' : 'uncommitted changes'}`}>
           <Icon name="gitBranch" size={10} />

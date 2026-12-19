@@ -69,6 +69,17 @@ export interface Settings {
   guardWinGetCommandNotFound: 'auto' | 'on' | 'off';
   /** Write KekenikData/logs/spawn.log (profile, executable, arguments, environment variable names, exit codes). */
   diagnosticsLog: boolean;
+  /** Fix 03: WebView2 anti-throttling flags (applied at the next start; read by Rust). */
+  keepRenderingActiveInBackground: boolean;
+  /** Fix 03: per-terminal buffer (MB) that keeps reading the console while the window is hidden (read by Rust). */
+  backgroundBufferMB: number;
+  /** Fix 03: commands longer than this notify (taskbar flash + badge, tab badge, in-app notice); 0 = every command. */
+  longCommandSeconds: number;
+  notifyLongCommands: boolean;
+  /** Fix 03: indeterminate taskbar progress while a command runs in an unfocused window. */
+  taskbarProgress: boolean;
+  /** Fix 03: OSC 52 — let programs write the clipboard (size-capped). Reading it is never allowed. */
+  osc52Write: boolean;
   scrollSensitivity: number;
   fastScrollSensitivity: number;
   fastScrollModifier: 'alt' | 'ctrl' | 'shift' | 'none';
@@ -161,6 +172,12 @@ export const defaultSettings: Settings = {
   screenReaderMode: false,
   guardWinGetCommandNotFound: 'auto',
   diagnosticsLog: true,
+  keepRenderingActiveInBackground: true,
+  backgroundBufferMB: 64,
+  longCommandSeconds: 10,
+  notifyLongCommands: true,
+  taskbarProgress: false,
+  osc52Write: false,
   scrollSensitivity: 1,
   fastScrollSensitivity: 5,
   fastScrollModifier: 'alt',
@@ -231,7 +248,7 @@ export const FIELDS: Record<ScalarKey, Field> = {
   windowOpacity: { t: 'num', min: 0.5, max: 1 }, backgroundBlur: { t: 'bool' }, panePadding: { t: 'num', min: 0, max: 40, int: true },
   showPaneTitles: { t: 'bool' }, unfocusedOpacity: { t: 'num', min: 0.5, max: 1 }, tabBar: { t: 'enum', v: ['top', 'auto'] },
   roundedCorners: { t: 'bool' }, cornerStyle: { t: 'enum', v: ['auto', 'rounded', 'square'] }, effects: { t: 'enum', v: ['full', 'balanced', 'minimal', 'auto'] }, vibrantAnsi: { t: 'bool' },
-  scrollback: { t: 'num', min: 100, max: 100000, int: true }, screenReaderMode: { t: 'bool' }, guardWinGetCommandNotFound: { t: 'enum', v: ['auto', 'on', 'off'] }, diagnosticsLog: { t: 'bool' }, scrollSensitivity: { t: 'num', min: 0.1, max: 10 },
+  scrollback: { t: 'num', min: 100, max: 100000, int: true }, screenReaderMode: { t: 'bool' }, guardWinGetCommandNotFound: { t: 'enum', v: ['auto', 'on', 'off'] }, diagnosticsLog: { t: 'bool' }, keepRenderingActiveInBackground: { t: 'bool' }, backgroundBufferMB: { t: 'num', min: 8, max: 512, int: true }, longCommandSeconds: { t: 'num', min: 0, max: 3600, int: true }, notifyLongCommands: { t: 'bool' }, taskbarProgress: { t: 'bool' }, osc52Write: { t: 'bool' }, scrollSensitivity: { t: 'num', min: 0.1, max: 10 },
   fastScrollSensitivity: { t: 'num', min: 1, max: 20 }, fastScrollModifier: { t: 'enum', v: ['alt', 'ctrl', 'shift', 'none'] },
   bell: { t: 'enum', v: ['none', 'visual', 'sound'] }, copyOnSelect: { t: 'bool' },
   rightClick: { t: 'enum', v: ['copy-paste', 'menu', 'paste'] }, pasteWarnMultiline: { t: 'bool' }, pasteTrim: { t: 'bool' },

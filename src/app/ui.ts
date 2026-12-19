@@ -8,6 +8,7 @@ export type ModalState =
   | { kind: 'settings'; section?: string }
   | { kind: 'palette'; mode?: PaletteMode }
   | { kind: 'onboarding' }
+  | { kind: 'confirmClose'; items: string[]; confirm(): void }
   | { kind: 'pasteConfirm'; text: string; lines: number; accept(): void }
   | { kind: 'profileEditor'; profileId: string | null; back?: boolean }
   | null;

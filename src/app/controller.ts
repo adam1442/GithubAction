@@ -1,3 +1,4 @@
+import { toast } from '../ui/Toasts';
 import type { Backend, ProfileDef } from '../backend/types';
 import { TabView, type TabViewHost } from '../layout/TabView';
 import { findLeaf, leaves, makeLeaf, autoDir, type Dir, type Edge } from '../layout/paneTree';
@@ -88,6 +89,18 @@ export class WorkspaceController implements TabViewHost {
     if (at && at.id === tabId && at.focusedPaneId === leafId) appStore.set({ cols, rows });
   }
   hiddenOutput(tabId: string): void { this.flag(tabId, 'activity'); }
+  /** A command finished: background tabs get a ✓/✗ badge, an unfocused / background situation an in-app notice (only above `longCommandSeconds`). */
+  commandDone(tabId: string, code: number | null, ms: number): void {
+    const s = appStore.get();
+    if (ms < s.settings.longCommandSeconds * 1000) return;
+    const inBackgroundTab = tabId !== s.workspace.activeTabId;
+    if (!inBackgroundTab && document.hasFocus()) return;
+    const ok = code === null || code === 0;
+    if (inBackgroundTab) appStore.set((st) => ({ flags: { ...st.flags, [tabId]: { ...st.flags[tabId], done: { ok, ms } } } }));
+    const secs = Math.round(ms / 1000);
+    const took = secs >= 60 ? `${Math.floor(secs / 60)} min ${secs % 60} s` : `${Math.max(1, secs)} s`;
+    toast(ok ? `Command finished · ${took}` : `Command failed (exit ${code}) · ${took}`, ok ? 'success' : 'danger', { duration: 4200, once: `done-${tabId}` });
+  }
   bell(tabId: string): void { this.flag(tabId, 'bell'); }
   private flag(tabId: string, k: 'activity' | 'bell'): void {
     if (tabId === appStore.get().workspace.activeTabId) return;

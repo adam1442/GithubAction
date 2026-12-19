@@ -1,9 +1,11 @@
+mod attention;
 mod commands;
 mod lowmem;
 mod native;
 mod state;
 
 use kekenik_core::args::{self, OpenRequest};
+use kekenik_core::{applog, host};
 use kekenik_core::storage;
 use kekenik_core::winui;
 use state::{lock, AppState, Shared, WindowState};
@@ -49,6 +51,20 @@ fn visible_on_a_monitor(app: &tauri::AppHandle, ws: &WindowState) -> bool {
     })
 }
 
+/// The saved frame, clamped to the work area of the monitor it lands on (taskbar excluded, e.g. after a resolution / DPI change).
+fn clamp_to_work_area(app: &tauri::AppHandle, ws: &WindowState) -> (i32, i32, u32, u32) {
+    let monitors = app.available_monitors().unwrap_or_default();
+    let (cx, cy) = (ws.x + 80, ws.y + 20);
+    for m in &monitors {
+        let (mp, ms) = (m.position(), m.size());
+        if cx >= mp.x && cy >= mp.y && cx < mp.x + ms.width as i32 && cy < mp.y + ms.height as i32 {
+            let a = m.work_area();
+            return host::clamp_to_area(ws.x, ws.y, ws.width, ws.height, (a.position.x, a.position.y, a.size.width, a.size.height));
+        }
+    }
+    (ws.x, ws.y, ws.width, ws.height)
+}
+
 /// First run (or a stale saved position): 1100×700 logical, but never larger than the monitor's work area; centred.
 fn fit_to_work_area(window: &tauri::WebviewWindow) {
     let Ok(Some(monitor)) = window.current_monitor() else { return };
@@ -72,6 +88,8 @@ fn create_main_window(app: &tauri::AppHandle, state: &Shared, open: &OpenRequest
         .decorations(false)
         .transparent(true)
         .shadow(plan.shadow)
+        // REPLACES wry's default arguments (merged inside `host::browser_args`): keeps a working terminal from being throttled in the background
+        .additional_browser_args(&host::browser_args(storage::setting_bool(&state.data.path, "keepRenderingActiveInBackground", true)))
         // the page reads the OS flavour synchronously (data-os) before its first paint
         .initialization_script(winui::env_script(build))
         .resizable(true)
@@ -90,8 +108,9 @@ fn create_main_window(app: &tauri::AppHandle, state: &Shared, open: &OpenRequest
     let mut restored = false;
     if let Some(ws) = load_window_state(state) {
         if visible_on_a_monitor(app, &ws) && ws.width >= 480 && ws.height >= 300 {
-            let _ = window.set_size(PhysicalSize::new(ws.width, ws.height));
-            let _ = window.set_position(PhysicalPosition::new(ws.x, ws.y));
+            let (x, y, w, h) = clamp_to_work_area(app, &ws);
+            let _ = window.set_size(PhysicalSize::new(w, h));
+            let _ = window.set_position(PhysicalPosition::new(x, y));
             restored = true;
         }
         *lock(&state.bounds) = Some(WindowState { maximized: false, ..ws });
@@ -120,10 +139,12 @@ fn create_main_window(app: &tauri::AppHandle, state: &Shared, open: &OpenRequest
     Ok(())
 }
 
-fn notify_visibility(window: &tauri::Window, visible: bool) {
+fn notify_visibility(window: &tauri::Window, visible: bool, state: &Shared) {
     if let Some(w) = window.app_handle().get_webview_window("main") {
         let _ = w.eval(format!("window.onVisibilityChange && window.onVisibilityChange({visible})"));
-        lowmem::set_low(&w, !visible);
+        // never trim the webview while a command runs or printed something in the last 10 s; always back to normal on show
+        let low = !visible && !state.ptys.any_busy(Duration::from_secs(10));
+        lowmem::set_low(&w, low);
     }
 }
 
@@ -133,7 +154,13 @@ fn on_window_event(window: &tauri::Window, event: &WindowEvent, state: &Shared) 
             let minimized = window.is_minimized().unwrap_or(false);
             let maximized = window.is_maximized().unwrap_or(false);
             if state.hidden.swap(minimized, Ordering::SeqCst) != minimized {
-                notify_visibility(window, !minimized);
+                // authoritative: hidden → PTYs queue in the background, visible → the queue flushes
+                state.ptys.set_window_visible(!minimized);
+                notify_visibility(window, !minimized, state);
+            }
+            if let WindowEvent::Focused(true) = event {
+                state.ptys.set_window_visible(!minimized);
+                attention::clear(window.app_handle());
             }
             if state.maximized.swap(maximized, Ordering::SeqCst) != maximized {
                 let _ = window.emit("maximize-change", maximized);
@@ -152,7 +179,25 @@ fn on_window_event(window: &tauri::Window, event: &WindowEvent, state: &Shared) 
                 *bounds = Some(WindowState { x: pos.x, y: pos.y, width: size.width, height: size.height, maximized: false });
             }
         }
-        WindowEvent::CloseRequested { .. } => {
+        WindowEvent::CloseRequested { api, .. } => {
+            let running = state.ptys.running_count();
+            if running > 0 && storage::setting_bool(&state.data.path, "confirmClose", true) && !state.force_close.load(Ordering::SeqCst) {
+                api.prevent_close();
+                state.close_ack.store(false, Ordering::SeqCst);
+                let _ = window.emit("close-requested", serde_json::json!({ "running": running }));
+                let (handle, st) = (window.app_handle().clone(), state.clone());
+                let _ = std::thread::Builder::new().name("close-guard".into()).spawn(move || {
+                    std::thread::sleep(Duration::from_secs(2));
+                    if !st.close_ack.load(Ordering::SeqCst) {
+                        // the page never showed the prompt (hung renderer): the window must stay closable
+                        st.force_close.store(true, Ordering::SeqCst);
+                        if let Some(w) = handle.get_webview_window("main") {
+                            let _ = w.close();
+                        }
+                    }
+                });
+                return;
+            }
             save_window_state(state);
             state.ptys.kill_all();
         }
@@ -182,6 +227,11 @@ pub fn run() {
             return;
         }
     };
+    // Rust panics are written to <data>/logs/app.log before the process aborts
+    let panic_dir = data.path.clone();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = applog::append(&panic_dir, "rust-panic", &info.to_string());
+    }));
     let state: Shared = Arc::new(AppState::new(data, args::build_open_request(&argv, exe_dir.as_deref())));
     let setup_state = state.clone();
 
@@ -212,6 +262,10 @@ pub fn run() {
             commands::pty::pty_kill,
             commands::pty::pty_cwd,
             commands::pty::log_startup,
+            commands::pty::pty_set_ui_state,
+            commands::pty::pty_resume,
+            commands::pty::pty_state,
+            commands::pty::log_frontend,
             commands::profiles::list_profiles,
             commands::profiles::refresh_profiles,
             commands::git::git_status,
@@ -238,6 +292,8 @@ pub fn run() {
             commands::window::win_minimize,
             commands::window::win_toggle_maximize,
             commands::window::win_close,
+            commands::window::win_close_force,
+            commands::window::close_prompt_ack,
             commands::window::win_start_dragging,
             commands::window::win_is_maximized,
             commands::window::win_set_always_on_top,

@@ -5,6 +5,7 @@ import { closeModal, openModal } from './ui';
 import { gitUi } from '../git/gitUi';
 import { typeInTerminal } from '../git/gitActions';
 import { onCommandFinished } from '../terminal/shellIntegration';
+import { flowSnapshot } from '../terminal/flowStats';
 import { assertIdle, heapMB, native, setSettleProvider, setStatsProvider, sleep, stats } from './debug';
 import { startupTimings } from './perf';
 import { runCommand } from './commands';
@@ -161,6 +162,6 @@ export function installDebugStats(controller: WorkspaceController): void {
     await sleep(200);
     return { before, after: stats() };
   };
-  window.__kekenikDebug = { ...window.__kekenikDebug, run: (id: string) => runCommand(id), activeTerm: () => controller.focusedTerminal()?.term, newTab: (profileId?: string) => newTab(profileId), stressTabs, floodProbe, leakTest: (o?: LeakOptions) => leakTest(controller, o) };
+  window.__kekenikDebug = { ...window.__kekenikDebug, flow: () => flowSnapshot(), run: (id: string) => runCommand(id), activeTerm: () => controller.focusedTerminal()?.term, newTab: (profileId?: string) => newTab(profileId), stressTabs, floodProbe, leakTest: (o?: LeakOptions) => leakTest(controller, o) };
   if (/[?&]debug=1(?:&|$)/.test(window.location.search)) buildHud();
 }

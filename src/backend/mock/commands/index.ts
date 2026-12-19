@@ -4,6 +4,7 @@ import { buildCommands } from './build';
 import { coreCommands } from './core';
 import { demoCommands } from './demos';
 import { gitCommand } from './git';
+import { npmsim } from './npmsim';
 import { tuiCommand } from './tui';
 
 const help: CommandDef = {
@@ -27,7 +28,7 @@ const help: CommandDef = {
   },
 };
 
-export const registry: Record<string, CommandDef> = { help, ...coreCommands, git: gitCommand, ...demoCommands, ...buildCommands, tui: tuiCommand };
+export const registry: Record<string, CommandDef> = { help, ...coreCommands, git: gitCommand, ...demoCommands, ...buildCommands, tui: tuiCommand, npmsim };
 
 /** Alias → [command, ...implicit args]. Lets Windows-style names work in every profile. */
 export const aliases: Record<string, string[]> = {

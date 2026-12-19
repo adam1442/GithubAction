@@ -1,11 +1,11 @@
 import { useRef, useState } from 'preact/hooks';
 import { migrateSettings, validateSettings, type Settings } from '../../app/settingsSchema';
-import { replaceSettings, resetSettings, updateSettings } from '../../app/settings';
+import { flushSettings, replaceSettings, resetSettings, updateSettings } from '../../app/settings';
 import { appStore } from '../../app/store';
 import { toast } from '../Toasts';
 import { getBackend } from '../../backend';
 import { Icon } from '../icons';
-import { Switch } from './controls';
+import { Select, Switch } from './controls';
 import { copyText, downloadText, pickTextFile } from './files';
 
 interface Issue { line: number; message: string }
@@ -37,6 +37,8 @@ export function AdvancedPanel() {
   const [state, setState] = useState<{ issues: Issue[] }>({ issues: [] });
   const [armed, setArmed] = useState(false);
   const [diag, setDiag] = useState(() => appStore.get().settings.diagnosticsLog);
+  const [keepActive, setKeepActive] = useState(() => appStore.get().settings.keepRenderingActiveInBackground);
+  const [bufferMb, setBufferMb] = useState(() => String(appStore.get().settings.backgroundBufferMB));
   const openPath = getBackend().system.openPath;
   const mirror = useRef<HTMLPreElement>(null);
 
@@ -89,6 +91,24 @@ export function AdvancedPanel() {
         <div class="adv-diag-actions">
           <Switch label="Write the spawn log" on={diag} onChange={(v) => { setDiag(v); updateSettings({ diagnosticsLog: v }); }} />
           <button type="button" class="btn-ghost" disabled={!openPath} data-tip={openPath ? undefined : 'Desktop app only'} onClick={() => { void openPath?.('logs').catch(() => toast('Could not open the log folder', 'warn', { duration: 2500 })); }}><Icon name="folder" size={14} /> Open log folder</button>
+        </div>
+      </div>
+      <div class="adv-diag">
+        <div>
+          <h4>Keep working in the background</h4>
+          <p>Stops the web engine from slowing down a window that is covered, minimised or unfocused (WebView2 flags: no timer throttling, no renderer backgrounding, no occlusion detection). Commands never depend on it — Kekenik also keeps reading every shell into a background buffer — but tab badges and notifications stay instant. Restart the app to apply.</p>
+        </div>
+        <div class="adv-diag-actions">
+          <Switch label="Keep rendering active in the background" on={keepActive} onChange={(v) => { setKeepActive(v); updateSettings({ keepRenderingActiveInBackground: v }); flushSettings(); }} />
+        </div>
+      </div>
+      <div class="adv-diag">
+        <div>
+          <h4>Background buffer</h4>
+          <p>While the window is hidden each terminal keeps collecting its output here, so long-running commands never wait for the screen. Everything is replayed in order when you come back. Applies to new sessions.</p>
+        </div>
+        <div class="adv-diag-actions">
+          <Select label="Background buffer per terminal" value={bufferMb} width={160} options={['16', '64', '128', '256', '512'].map((v) => ({ value: v, label: `${v} MB` }))} onChange={(v) => { setBufferMb(v); updateSettings({ backgroundBufferMB: Number(v) }); flushSettings(); }} />
         </div>
       </div>
       <div class="adv-danger">

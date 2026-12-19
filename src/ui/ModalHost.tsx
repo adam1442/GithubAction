@@ -1,6 +1,7 @@
 import { uiStore } from '../app/ui';
 import { useStore } from './hooks';
 import { lazyComponent, modalSkeleton } from './lazy';
+import { ConfirmClose } from './ConfirmClose';
 import { PasteConfirm } from './PasteConfirm';
 
 // heavy, rarely-used surfaces live in their own chunks (split builds); the shell never pays for them at startup
@@ -20,6 +21,7 @@ export function ModalHost() {
     case 'settings': return <SettingsView section={modal.section} />;
     case 'palette': return <CommandPalette key={modal.mode} mode={modal.mode} />;
     case 'onboarding': return <Onboarding />;
+    case 'confirmClose': return <ConfirmClose items={modal.items} confirm={modal.confirm} />;
     case 'pasteConfirm': return <PasteConfirm text={modal.text} lines={modal.lines} accept={modal.accept} />;
     case 'profileEditor': return <ProfileEditor key={modal.profileId ?? 'new'} profileId={modal.profileId} back={modal.back} />;
   }

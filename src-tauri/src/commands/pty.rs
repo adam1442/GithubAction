@@ -3,7 +3,9 @@ use crate::commands::profiles::cached_profiles;
 use crate::state::Shared;
 use kekenik_core::integration;
 use kekenik_core::profiles::ProfileDef;
-use kekenik_core::pty::{Pty, PtyEvent, Sink, SpawnSpec};
+use kekenik_core::applog;
+use kekenik_core::flow::cap_from_mb;
+use kekenik_core::pty::{CommandHook, Pty, PtyEvent, Sink, SpawnSpec};
 use kekenik_core::shell::{self, build_launch, LaunchInput, ShellKind};
 use kekenik_core::spawnlog::SpawnLog;
 use kekenik_core::storage;
@@ -37,7 +39,7 @@ fn resolve_profile(st: &Shared, opts: &SpawnArgs) -> Result<ProfileDef, String> 
     cached_profiles(st).into_iter().find(|p| p.id == opts.profile_id).ok_or_else(|| "Unknown profile".to_string())
 }
 
-fn spawn_pty(st: Shared, opts: SpawnArgs, channel: Channel<InvokeResponseBody>) -> Result<String, String> {
+fn spawn_pty(st: Shared, app: tauri::AppHandle, opts: SpawnArgs, channel: Channel<InvokeResponseBody>) -> Result<String, String> {
     let profile = resolve_profile(&st, &opts)?;
     let data = &st.data.path;
     let is_powershell = shell::classify(&profile) == ShellKind::Powershell;
@@ -97,9 +99,16 @@ fn spawn_pty(st: Shared, opts: SpawnArgs, channel: Channel<InvokeResponseBody>) 
             }
         })
     };
-    let pty = Pty::spawn(
-        &SpawnSpec { program: launch.program, args: launch.args, cwd: launch.cwd, env: launch.env, cols: opts.cols, rows: opts.rows, log, origin: opts.origin.clone().unwrap_or_else(|| "unknown".to_string()), cwd_source },
+    // OSC 133 C / D seen by the reader thread: command state + taskbar attention work even while the page is throttled or hidden
+    let hook: CommandHook = {
+        let (app, st, id) = (app.clone(), st.clone(), id.clone());
+        Arc::new(move |ev| crate::attention::on_command(&app, &st, &id, ev))
+    };
+    let background_cap = cap_from_mb(storage::setting(data, "backgroundBufferMB").and_then(|v| v.as_u64().or_else(|| v.as_f64().map(|f| f.max(0.0) as u64))).unwrap_or(0));
+    let pty = Pty::spawn_with(
+        &SpawnSpec { program: launch.program, args: launch.args, cwd: launch.cwd, env: launch.env, cols: opts.cols, rows: opts.rows, log, origin: opts.origin.clone().unwrap_or_else(|| "unknown".to_string()), cwd_source, background_cap },
         sink,
+        Some(hook),
     )?;
     st.ptys.insert(id.clone(), Arc::new(pty));
     if exited.load(Ordering::SeqCst) {
@@ -109,9 +118,9 @@ fn spawn_pty(st: Shared, opts: SpawnArgs, channel: Channel<InvokeResponseBody>) 
 }
 
 #[tauri::command]
-pub async fn pty_spawn(state: State<'_, Shared>, opts: SpawnArgs, on_event: Channel<InvokeResponseBody>) -> Result<String, String> {
+pub async fn pty_spawn(state: State<'_, Shared>, app: tauri::AppHandle, opts: SpawnArgs, on_event: Channel<InvokeResponseBody>) -> Result<String, String> {
     let st = Shared::clone(state.inner());
-    blocking(move || spawn_pty(st, opts, on_event)).await
+    blocking(move || spawn_pty(st, app, opts, on_event)).await
 }
 
 /// Raw body = the bytes, header `x-pty-id` = the PTY. Never blocks: the PTY writer thread owns the actual write.
@@ -168,4 +177,50 @@ pub fn log_startup(state: State<'_, Shared>, kind: String, tabs: u32) {
     if let Some(l) = SpawnLog::new(&state.data.path, "app") {
         l.line(&format!("startup: kind={safe} tabs={tabs}"));
     }
+}
+
+/// Fix 03: the page's own view of visibility / focus. Secondary signal only — it can hide a visible window's PTYs
+/// (background queueing) but never makes a minimised window visible; becoming visible flushes the queues.
+#[tauri::command]
+pub async fn pty_set_ui_state(state: State<'_, Shared>, visible: bool, focused: bool) -> Result<(), String> {
+    state.frontend_focused.store(focused, Ordering::SeqCst);
+    state.ptys.set_frontend_visible(visible);
+    Ok(())
+}
+
+/// Fix 03: the page is alive again (first paint after show, focus): leave the stalled state and flush this PTY's queue.
+#[tauri::command]
+pub async fn pty_resume(state: State<'_, Shared>, id: String) -> Result<(), String> {
+    if let Some(pty) = state.ptys.get(&id) {
+        pty.resume();
+    }
+    Ok(())
+}
+
+/// Fix 03: running flag (OSC 133 as seen by Rust), last exit code / duration and the flow counters. `null` for an unknown PTY.
+#[tauri::command]
+pub async fn pty_state(state: State<'_, Shared>, id: String) -> Result<serde_json::Value, String> {
+    let Some(pty) = state.ptys.get(&id) else { return Ok(serde_json::Value::Null) };
+    let (run, flow) = (pty.run_state(), pty.flow_stats());
+    Ok(serde_json::json!({
+        "running": run.running,
+        "lastExit": run.last_exit,
+        "lastDurationMs": run.last_duration_ms,
+        "commands": run.commands,
+        "mode": flow.mode.as_str(),
+        "queued": flow.queued,
+        "unacked": flow.unacked,
+        "totalIn": flow.total_in,
+        "totalOut": flow.total_out,
+        "totalAcked": flow.total_acked,
+        "stalls": flow.stalls,
+        "capHits": flow.cap_hits,
+    }))
+}
+
+/// Fix 03: frontend errors → `<data>/logs/app.log` (size-capped, control characters stripped).
+#[tauri::command]
+pub fn log_frontend(state: State<'_, Shared>, level: String, message: String) {
+    let level: String = level.chars().filter(|c| c.is_ascii_alphanumeric()).take(10).collect();
+    let _ = applog::append(&state.data.path, &format!("js-{level}"), &message);
 }

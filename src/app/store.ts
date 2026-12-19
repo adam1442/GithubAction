@@ -34,7 +34,7 @@ import { defaultSettings, type Settings } from './settingsSchema';
 export { defaultSettings };
 export type { Settings };
 
-export interface TabFlags { activity?: boolean; bell?: boolean }
+export interface TabFlags { activity?: boolean; bell?: boolean; /** A long command finished while this tab was in the background. */ done?: { ok: boolean; ms: number } }
 
 export interface AppState {
   backendKind: 'mock' | 'tauri';

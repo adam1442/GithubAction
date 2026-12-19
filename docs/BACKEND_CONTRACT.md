@@ -180,3 +180,13 @@ New setting keys the Rust side **reads from `settings.json`**: `gitPath` (git ex
 - Settings: `startupMode` (`clean` default | `restore`; migrated from the boolean `restoreSession`, settings version 3), `newTabDirectory` (`inherit` default | `profile` | `home`), `tabTitleFromCwd`, `showCwdInStatusBar`.
 - Logging: shells that are killed because the app closes are logged as `exit pid=… closed-by-app after N ms` (no numeric code).
 - PTYs are created at the pane's first real `fit()` size (hidden panes use the window's last fitted size), never at a guessed 80×24 / 158×29.
+
+
+## Fix 03 — background-safe flow control (append-only)
+Everything above still holds (`pty_ack(bytes)` semantics, raw output channel, `{exit}` message order). Additions:
+- **Rust-authoritative flow** (`kekenik-core::flow::FlowController`): Active (window visible, ≤ 128 KB un-acked+queued) · Background (window minimised/hidden → nothing is pushed to the webview, the reader keeps draining the console into a per-PTY queue, cap `backgroundBufferMB`, default 64, max 512; only at the cap does the reader block) · Stalled (visible but no ack for 1500 ms while blocked → treated like Background until the next ack / `pty_resume`). Resume flushes the queue in ≤ 64 KB chunks, strictly in order, never dropping a byte.
+- `pty_set_ui_state(visible, focused)` — secondary signal from the page (can only hide, never un-minimise). `pty_resume(id)` — page alive, flush now. `pty_state(id)` → `{running,lastExit,lastDurationMs,commands,mode,queued,unacked,totalIn,totalOut,totalAcked,stalls,capHits}` or `null`. `log_frontend(level,message)` → `logs/app.log`. `win_close_force`, `close_prompt_ack`.
+- Events: `command-started {id}`, `command-finished {id,exitCode,durationMs}` (from Rust's own OSC 133 C/D scanner, works while the page is throttled), `close-requested {running}`.
+- Frontend rule for any backend: the data path (`onData → term.write → ack`) must not use rAF / idle callbacks / timers / focus; while hidden, ack on receipt (bounded) is allowed.
+- Settings keys read by Rust from `settings.json`: `keepRenderingActiveInBackground` (default true; WebView2 args, restart), `backgroundBufferMB`, `longCommandSeconds` (10), `notifyLongCommands` (true), `taskbarProgress` (false), `confirmClose`. Frontend-only: `osc52Write` (false).
+- Optional `PtyHandle` members: `resume()`, `state()`, `onCommand()`. Mock backend implements none of them (OSC stream is the source); it adds the `npmsim` command and `?simulateHidden=1`.

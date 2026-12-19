@@ -57,3 +57,10 @@ Note: the spec target of < 1 ms / 100 lines is met by the matching engine; end-t
 | First paint | < 300 ms (marks `app-start → fonts-ready → terminal-ready → first-prompt`) | **must be measured on WebView2** (no browser in the Stage 06 sandbox) |
 | Memory | < 150 MB idle with 1 tab; flood leaves heap within +10 % | Node heap +1.4 MB after 200k lines (jsdom) |
 Rules: no `will-change` outside drags (`tab-ghost`/`rtl-caret` only), `contain: layout paint style` on `.pane` and `.gp`, skeletons only while a lazy chunk loads.
+
+
+## Fix 03 additions
+- Idle cost unchanged: no new timers, no polling. New waits are blocking `Condvar` waits; a *timeout* is used only (a) while a PTY thread is actually blocked on the UI (stall detection, 1.5 s) and (b) for the ≤ 4 ms burst-coalescing window while output streams.
+- Memory: ≤ `backgroundBufferMB` (default 64 MB, max 512) per PTY, only while the window is hidden / the UI stalled, released as soon as it is flushed. Frontend side: at most 16 MB of un-parsed bytes per pane while hidden (xterm discards at 50 MB).
+- `lowmem` (opt-in cargo feature) never lowers memory while a PTY is busy (running command or output in the last 10 s).
+- Output path: 0 rAF, 0 timers; one microtask per burst.

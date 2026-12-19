@@ -1,5 +1,6 @@
 import { Terminal } from '@xterm/xterm';
 import { ClipboardAddon } from '@xterm/addon-clipboard';
+import { appStore } from '../app/store';
 import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon } from '@xterm/addon-search';
 import { SerializeAddon } from '@xterm/addon-serialize';
@@ -63,7 +64,11 @@ export async function createTerminal(container: HTMLElement, o: CreateTerminalOp
   term.unicode.activeVersion = '11';
   term.loadAddon(search);
   term.loadAddon(serialize);
-  term.loadAddon(new ClipboardAddon());
+  // OSC 52: programs may only WRITE the clipboard, only when the user allowed it, capped; reading answers with an empty string
+  term.loadAddon(new ClipboardAddon(undefined, {
+    readText: () => Promise.resolve(''),
+    writeText: (_selection, text) => (appStore.get().settings.osc52Write && text.length <= 100_000 ? navigator.clipboard.writeText(text).catch(() => undefined) : Promise.resolve()),
+  }));
 
   let webgl: WebglAddon | null = null;
   let rendererMode: Settings['renderer'] = o.settings.rtlLegacyDom ? 'dom' : o.settings.renderer;

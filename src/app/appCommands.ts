@@ -1,5 +1,6 @@
 import type { Backend } from '../backend/types';
 import { toast } from '../ui/Toasts';
+import { describeFlow, flowSnapshot } from '../terminal/flowStats';
 import { activateIndex, activateRelative, closeFocusedPane, closeOtherTabs, closeTabById, closeTabsToRight, currentTab, duplicateTabById, equalizeActive, focusDirection, moveTabBy, newTab, resizeDirection, splitFocused, startRename, toggleFocusedZoom } from './actions';
 import { registerCommand, type Command } from './commands';
 import { getController } from './controller';
@@ -63,7 +64,8 @@ export function registerAppCommands(backend: Backend): void {
       updateSettings({ rtlShaping: on });
       toast(on ? 'RTL shaping on' : 'RTL shaping off (raw grid)', 'info', { duration: 1400 });
     } },
-    { id: 'terminal.restart', title: 'Restart session in pane', category: 'Terminal', run: () => term()?.restart() },
+    { id: 'terminal.flowStats', title: 'Show PTY flow stats', category: 'Terminal', run: () => { void flowSnapshot().then((rows) => toast(describeFlow(rows), 'info', { duration: 12000 })); } },
+    { id: 'terminal.restart', title: 'Restart shell in pane', category: 'Terminal', run: () => term()?.restart() },
 
     { id: 'tab.new', title: 'New tab', category: 'Tabs', shortcuts: ['Ctrl+Shift+T'], run: () => newTab() },
     { id: 'tab.newInProfileDir', title: 'New tab in profile start directory', category: 'Tabs', shortcuts: ['Ctrl+Shift+Alt+T'], run: () => newTab(undefined, undefined, { directory: 'profile' }) },

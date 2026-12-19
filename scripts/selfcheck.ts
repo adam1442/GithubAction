@@ -5,6 +5,7 @@ import { addTab, closePane, closeTab, createTab, duplicateTab, moveTab, parseWor
 import { compactPath, lastSegment, normalizeCwd, parseOsc7, parseOsc99, resolveSpawnCwd, type ParsedCwd } from '../src/terminal/cwd';
 import { decideStartupWorkspace } from '../src/app/startup';
 import { migrateSettings, validateSettings, defaultSettings } from '../src/app/settingsSchema';
+import { HIDDEN_ACK_CAP, OutputPump } from '../src/terminal/outputPump';
 
 let passed = 0;
 const check = (name: string, fn: () => void): void => { fn(); passed++; process.stdout.write(`  ok  ${name}\n`); };
@@ -224,6 +225,92 @@ check('workspace: duplicateTab opens every pane in its live directory', () => {
   const copy = duplicateTab(ws, t.id, (id) => (id === t.focusedPaneId ? 'D:\\now' : undefined));
   assert.equal(leaves(copy.tabs[1].root)[0].cwd, 'D:\\now');
   assert.equal(leaves(duplicateTab(ws, t.id).tabs[1].root)[0].cwd, 'C:\\start');
+});
+
+
+// ───────── Fix 03: the output pump must not depend on rAF, timers, idle callbacks, focus or visibility
+
+interface FakeTerm { write(chunk: Uint8Array, done: () => void): void; pending: (() => void)[]; bytes: number; sum: number }
+const fakeTerm = (autoDone: boolean): FakeTerm => {
+  const term: FakeTerm = { pending: [], bytes: 0, sum: 0, write(chunk, done) { term.bytes += chunk.length; for (let i = 0; i < chunk.length; i += 997) term.sum = (term.sum * 31 + chunk[i]) >>> 0; if (autoDone) done(); else term.pending.push(done); } };
+  return term;
+};
+/** Backend model: reads while un-acked < 128 KB (Active mode of the Rust FlowController), 64 KB packets, deterministic bytes. */
+const runBackend = (total: number, pump: OutputPump, state: { unacked: number }, flushTasks: () => void, from = 0): { sent: number; sum: number } => {
+  let sent = from;
+  let sum = 0;
+  while (sent < total && state.unacked < 128 * 1024) {
+    const n = Math.min(64 * 1024 - 1, total - sent);
+    const chunk = new Uint8Array(n);
+    for (let i = 0; i < n; i++) chunk[i] = (sent + i) % 251;
+    for (let i = 0; i < n; i += 997) sum = (sum * 31 + chunk[i]) >>> 0;
+    state.unacked += n;
+    sent += n;
+    pump.push(chunk);
+    flushTasks();
+  }
+  return { sent, sum };
+};
+
+check('pump: hidden window with frozen timers still parses and acks 16 MB, then everything after the thaw', () => {
+  const g = globalThis as Record<string, unknown>;
+  const saved = { raf: g.requestAnimationFrame, ric: g.requestIdleCallback, st: g.setTimeout, si: g.setInterval };
+  let scheduled = 0;
+  const trap = (): number => { scheduled++; return 0; };
+  g.requestAnimationFrame = trap; g.requestIdleCallback = trap; g.setTimeout = trap; g.setInterval = trap; // "hidden": nothing may ever be scheduled on these
+  try {
+    const TOTAL = 20 * 1024 * 1024;
+    const tasks: (() => void)[] = [];
+    const term = fakeTerm(false); // xterm's own setTimeout never fires while hidden → write callbacks are withheld
+    const state = { unacked: 0 };
+    const pump = new OutputPump({ write: (c, d) => term.write(c, d), ack: (n) => { state.unacked -= n; }, isHidden: () => true, schedule: (fn) => tasks.push(fn) });
+    const flushTasks = (): void => { while (tasks.length) tasks.shift()!(); };
+    let r = runBackend(TOTAL, pump, state, flushTasks);
+    assert.ok(r.sent >= HIDDEN_ACK_CAP, `backend must not stall at the 128 KB limit (sent ${r.sent})`);
+    assert.equal(pump.stats.written, pump.stats.received, 'every received byte was handed to the terminal');
+    assert.ok(pump.stats.hiddenAcks >= HIDDEN_ACK_CAP - 64 * 1024, 'acked on receipt while hidden');
+    // thaw: xterm's timers run again, callbacks fire, the backend continues
+    let sum = r.sum; let sent = r.sent;
+    while (sent < TOTAL || term.pending.length) {
+      term.pending.splice(0).forEach((d) => d());
+      const more = runBackend(TOTAL, pump, state, flushTasks, sent);
+      sum = (more.sent > sent) ? ((sum * 31) + more.sum) >>> 0 : sum;
+      sent = more.sent;
+    }
+    assert.equal(sent, TOTAL);
+    assert.equal(pump.stats.received, TOTAL);
+    assert.equal(pump.stats.written, TOTAL);
+    assert.equal(pump.stats.acked, TOTAL, 'all acks sent exactly once');
+    assert.equal(state.unacked, 0);
+    assert.equal(scheduled, 0, 'nothing was scheduled on rAF / idle / timers');
+  } finally { g.requestAnimationFrame = saved.raf; g.requestIdleCallback = saved.ric; g.setTimeout = saved.st; g.setInterval = saved.si; }
+});
+check('pump: visible window acks after the parser, merges packets and keeps byte order', () => {
+  const tasks: (() => void)[] = [];
+  const seen: number[] = [];
+  const acks: number[] = [];
+  const pump = new OutputPump({ write: (c, d) => { seen.push(...c); d(); }, ack: (n) => acks.push(n), isHidden: () => false, schedule: (fn) => tasks.push(fn) });
+  pump.push(Uint8Array.of(1, 2)); pump.push(Uint8Array.of(3)); pump.push(Uint8Array.of(4, 5, 6));
+  assert.equal(tasks.length, 1, 'one microtask flush per burst');
+  assert.equal(seen.length, 0, 'nothing is written before the flush');
+  tasks.shift()!();
+  assert.deepEqual(seen, [1, 2, 3, 4, 5, 6]);
+  assert.deepEqual(acks, [6], 'one merged write → one ack of the same size');
+  const big = new Uint8Array(150_000).fill(7);
+  pump.push(big); tasks.shift()!();
+  assert.equal(acks.reduce((a, b) => a + b, 0), 150_006);
+  assert.ok(acks.slice(1).every((n) => n <= 64 * 1024), 'slices of at most 64 KB');
+  pump.dispose(); pump.push(Uint8Array.of(9)); assert.equal(tasks.length, 0);
+});
+check('settings: Fix 03 keys exist, validate and keep their defaults', () => {
+  assert.equal(defaultSettings.keepRenderingActiveInBackground, true);
+  assert.equal(defaultSettings.backgroundBufferMB, 64);
+  assert.equal(defaultSettings.longCommandSeconds, 10);
+  assert.equal(defaultSettings.taskbarProgress, false);
+  assert.equal(defaultSettings.osc52Write, false);
+  const { value } = validateSettings({ ...defaultSettings, backgroundBufferMB: 9999, longCommandSeconds: -3 });
+  assert.equal(value.backgroundBufferMB, 64);
+  assert.equal(value.longCommandSeconds, 10);
 });
 
 process.stdout.write(`\n${passed} groups passed\n`);

@@ -1,10 +1,11 @@
 //! PTY manager on top of `portable-pty` (ConPTY on Windows).
 //!
 //! Threads per PTY (all blocked when idle → 0 % CPU, no timers, no polling):
-//! * reader  — blocking `read`, pushes bytes into a shared buffer; blocks on the flow gate when the UI is behind.
-//! * pump    — waits on a condvar, coalesces bursts (≤ 4 ms) and hands one chunk to the sink.
+//! * reader  — blocking `read`, scans for OSC 133 C/D, appends to the `FlowController` queue; blocks only when the UI is behind (Active) or the background cap is hit.
+//! * pump    — takes ordered chunks (≤ 64 KB, burst-coalesced ≤ 4 ms) from the `FlowController` while the window is visible and acking, and hands them to the sink.
 //! * waiter  — `child.wait()`; on exit stores the code and drops the master (ConPTY never reports EOF otherwise).
 //! * writer  — owns the PTY writer; `write` only enqueues, so IPC threads never block on a busy shell.
+use crate::flow::{Coalesce, FlowController, FlowParams, FlowStats, OscScanner, ScanEvent, DEFAULT_BACKGROUND_CAP, MAX_BACKGROUND_CAP};
 use crate::spawnlog::{printable_tail, SpawnLog};
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
 use std::collections::HashMap;
@@ -16,8 +17,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// Reading pauses while `read − acked` exceeds this many bytes (docs/BACKEND_CONTRACT.md → Stage 06).
-pub const FLOW_LIMIT: u64 = 128 * 1024;
+pub use crate::flow::FLOW_LIMIT;
 const READ_BUF: usize = 32 * 1024;
 const COALESCE_WINDOW: Duration = Duration::from_millis(4);
 /// Coalescing only kicks in while output is streaming; an isolated keystroke echo is sent immediately.
@@ -41,57 +41,82 @@ pub enum PtyEvent {
 
 pub type Sink = Arc<dyn Fn(PtyEvent) + Send + Sync>;
 
+/// A command started / finished according to OSC 133 `C` / `D` (seen by Rust itself, independent of the webview).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandEvent {
+    Started,
+    Finished { exit_code: Option<i32>, duration_ms: u64 },
+}
+
+pub type CommandHook = Arc<dyn Fn(CommandEvent) + Send + Sync>;
+
+/// Snapshot returned by `pty_state`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RunState {
+    pub running: bool,
+    pub last_exit: Option<i32>,
+    pub last_duration_ms: Option<u64>,
+    pub commands: u64,
+}
+
 #[derive(Default)]
-struct FlowState {
-    unacked: u64,
-    closed: bool,
+struct RunInner {
+    run: RunState,
+    started: Option<Instant>,
+    started_emitted: bool,
+    last_emit: Option<Instant>,
 }
 
-/// Un-acked byte counter with a blocking wait (Mutex + Condvar).
-pub struct FlowGate {
-    state: Mutex<FlowState>,
-    cv: Condvar,
-    limit: u64,
-}
+/// Events closer than this are not forwarded (state is still tracked; `pty_state` and the OSC stream in the UI cover the rest).
+const MIN_EVENT_GAP: Duration = Duration::from_millis(20);
 
-impl FlowGate {
-    pub fn new(limit: u64) -> Self {
-        FlowGate { state: Mutex::new(FlowState::default()), cv: Condvar::new(), limit }
-    }
-    pub fn add(&self, n: u64) {
-        lock(&self.state).unacked += n;
-    }
-    pub fn ack(&self, n: u64) {
-        let mut s = lock(&self.state);
-        s.unacked = s.unacked.saturating_sub(n);
-        drop(s);
-        self.cv.notify_all();
-    }
-    pub fn unacked(&self) -> u64 {
-        lock(&self.state).unacked
-    }
-    /// Blocks (no CPU) while un-acked > limit. Returns false once the gate is closed.
-    pub fn wait_ready(&self) -> bool {
-        let mut s = lock(&self.state);
-        while s.unacked > self.limit && !s.closed {
-            s = self.cv.wait(s).unwrap_or_else(|p| p.into_inner());
+fn apply_scan(events: &[ScanEvent], inner: &Mutex<RunInner>, hook: Option<&CommandHook>) {
+    for ev in events {
+        let emit = {
+            let mut g = lock(inner);
+            let found = match *ev {
+                ScanEvent::CommandStart => {
+                    if !g.run.running {
+                        g.started = Some(Instant::now());
+                    }
+                    g.run.running = true;
+                    let now = Instant::now();
+                    if g.last_emit.map_or(true, |t| now.duration_since(t) >= MIN_EVENT_GAP) {
+                        g.last_emit = Some(now);
+                        g.started_emitted = true;
+                        Some(CommandEvent::Started)
+                    } else {
+                        g.started_emitted = false;
+                        None
+                    }
+                }
+                ScanEvent::CommandEnd(code) => {
+                    let was_running = g.run.running;
+                    g.run.running = false;
+                    g.run.last_exit = code;
+                    let ms = g.started.take().map_or(0, |t| t.elapsed().as_millis() as u64);
+                    if was_running {
+                        g.run.last_duration_ms = Some(ms);
+                        g.run.commands += 1;
+                        let announce = g.started_emitted || ms >= MIN_EVENT_GAP.as_millis() as u64;
+                        g.started_emitted = false;
+                        if announce {
+                            g.last_emit = Some(Instant::now());
+                            Some(CommandEvent::Finished { exit_code: code, duration_ms: ms })
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                }
+            };
+            found
+        };
+        if let (Some(e), Some(h)) = (emit, hook) {
+            h(e);
         }
-        !s.closed
     }
-    pub fn close(&self) {
-        lock(&self.state).closed = true;
-        self.cv.notify_all();
-    }
-}
-
-struct Pending {
-    buf: Vec<u8>,
-    eof: bool,
-}
-
-struct Pump {
-    m: Mutex<Pending>,
-    cv: Condvar,
 }
 
 struct ExitSlot {
@@ -149,10 +174,12 @@ impl ExitLog {
     }
 }
 
-fn reader_loop(mut reader: Box<dyn Read + Send>, gate: Arc<FlowGate>, pump: Arc<Pump>, tail: Option<(Tail, Instant)>) {
+fn reader_loop(mut reader: Box<dyn Read + Send>, flow: Arc<FlowController>, run: Arc<Mutex<RunInner>>, hook: Option<CommandHook>, tail: Option<(Tail, Instant)>) {
     let mut buf = vec![0u8; READ_BUF];
+    let mut scanner = OscScanner::new();
+    let mut events: Vec<ScanEvent> = Vec::new();
     loop {
-        if !gate.wait_ready() {
+        if !flow.wait_ready() {
             break;
         }
         match reader.read(&mut buf) {
@@ -168,41 +195,26 @@ fn reader_loop(mut reader: Box<dyn Read + Send>, gate: Arc<FlowGate>, pump: Arc<
                         }
                     }
                 }
-                gate.add(n as u64);
-                lock(&pump.m).buf.extend_from_slice(&buf[..n]);
-                pump.cv.notify_one();
+                scanner.feed(&buf[..n], &mut events);
+                if !events.is_empty() {
+                    apply_scan(&events, &run, hook.as_ref());
+                    events.clear();
+                }
+                flow.push(buf[..n].to_vec());
             }
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(_) => break,
         }
     }
-    lock(&pump.m).eof = true;
-    pump.cv.notify_one();
+    lock(&run).run.running = false;
+    flow.finish();
 }
 
-fn pump_loop(pump: Arc<Pump>, sink: Sink, exit: Arc<ExitSlot>, xlog: Option<ExitLog>) {
+fn pump_loop(flow: Arc<FlowController>, sink: Sink, exit: Arc<ExitSlot>, xlog: Option<ExitLog>) {
     let mut last_send: Option<Instant> = None;
     loop {
-        let mut p = lock(&pump.m);
-        while p.buf.is_empty() && !p.eof {
-            p = pump.cv.wait(p).unwrap_or_else(|e| e.into_inner());
-        }
-        if p.buf.is_empty() {
-            break;
-        }
-        let streaming = last_send.map_or(false, |t| t.elapsed() < BURST_GAP);
-        if streaming && !p.eof {
-            let deadline = Instant::now() + COALESCE_WINDOW;
-            while p.buf.len() < COALESCE_MAX && !p.eof {
-                let now = Instant::now();
-                if now >= deadline {
-                    break;
-                }
-                p = pump.cv.wait_timeout(p, deadline - now).unwrap_or_else(|e| e.into_inner()).0;
-            }
-        }
-        let chunk = std::mem::take(&mut p.buf);
-        drop(p);
+        let co = Coalesce { last_send, gap: BURST_GAP, window: COALESCE_WINDOW };
+        let Some(chunk) = flow.next_chunk(COALESCE_MAX, Some(co)) else { break };
         sink(PtyEvent::Data(chunk));
         last_send = Some(Instant::now());
     }
@@ -229,6 +241,8 @@ pub struct SpawnSpec {
     pub origin: String,
     /// Where `cwd` came from (osc|pty_cwd|profile|home|request|fallback) — diagnostics only.
     pub cwd_source: String,
+    /// Background queue cap in bytes (0 = default 64 MB, max 512 MB).
+    pub background_cap: usize,
 }
 
 /// Finds an executable like CreateProcess would: explicit paths are checked as is, bare names are searched in PATH (+ PATHEXT on Windows).
@@ -275,7 +289,8 @@ pub struct Pty {
     writer: Mutex<Option<Sender<Vec<u8>>>>,
     master: Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
-    gate: Arc<FlowGate>,
+    flow: Arc<FlowController>,
+    run: Arc<Mutex<RunInner>>,
     exit: Arc<ExitSlot>,
     pid: Option<u32>,
     size: Mutex<(u16, u16)>,
@@ -283,6 +298,11 @@ pub struct Pty {
 
 impl Pty {
     pub fn spawn(spec: &SpawnSpec, sink: Sink) -> Result<Pty, String> {
+        Pty::spawn_with(spec, sink, None)
+    }
+
+    /// `hook` is called from the reader thread for OSC 133 C / D, even while the window is hidden and nothing is delivered.
+    pub fn spawn_with(spec: &SpawnSpec, sink: Sink, hook: Option<CommandHook>) -> Result<Pty, String> {
         let spawned_at = Instant::now();
         let program = match resolve_program(&spec.program) {
             Some(p) => p,
@@ -349,8 +369,13 @@ impl Pty {
             }
         };
 
-        let gate = Arc::new(FlowGate::new(FLOW_LIMIT));
-        let pump = Arc::new(Pump { m: Mutex::new(Pending { buf: Vec::new(), eof: false }), cv: Condvar::new() });
+        let cap = if spec.background_cap == 0 { DEFAULT_BACKGROUND_CAP } else { spec.background_cap.min(MAX_BACKGROUND_CAP) };
+        let flow = Arc::new(FlowController::new(FlowParams { cap, ..FlowParams::default() }));
+        if let Some(l) = &spec.log {
+            let shared = Mutex::new(l.clone());
+            flow.set_logger(Arc::new(move |m: &str| lock(&shared).line(m)));
+        }
+        let run = Arc::new(Mutex::new(RunInner::default()));
         let exit = Arc::new(ExitSlot { code: Mutex::new(None), cv: Condvar::new(), killed: AtomicBool::new(false) });
         let master = Arc::new(Mutex::new(Some(pair.master)));
         let killer = child.clone_killer();
@@ -359,12 +384,12 @@ impl Pty {
         let xlog = spec.log.clone().map(|log| ExitLog { log, started: spawned_at, tail: tail.clone(), pid });
         let spawn_thread = |name: &str, f: Box<dyn FnOnce() + Send>| thread::Builder::new().name(name.to_string()).spawn(f).map_err(|e| format!("Spawn failed: {e}"));
         let started = (|| -> Result<Sender<Vec<u8>>, String> {
-            let (g, p) = (gate.clone(), pump.clone());
+            let (f, r, h) = (flow.clone(), run.clone(), hook.clone());
             let t = xlog.as_ref().map(|_| (tail.clone(), spawned_at));
-            spawn_thread("pty-read", Box::new(move || reader_loop(reader, g, p, t)))?;
-            let (p, s, e) = (pump.clone(), sink.clone(), exit.clone());
+            spawn_thread("pty-read", Box::new(move || reader_loop(reader, f, r, h, t)))?;
+            let (f, s, e) = (flow.clone(), sink.clone(), exit.clone());
             let x = xlog;
-            spawn_thread("pty-pump", Box::new(move || pump_loop(p, s, e, x)))?;
+            spawn_thread("pty-pump", Box::new(move || pump_loop(f, s, e, x)))?;
             let (e, m) = (exit.clone(), master.clone());
             spawn_thread(
                 "pty-wait",
@@ -391,7 +416,7 @@ impl Pty {
         let tx = match started {
             Ok(tx) => tx,
             Err(e) => {
-                gate.close();
+                flow.close();
                 if let Some(pid) = pid {
                     kill_tree(pid);
                 }
@@ -399,7 +424,7 @@ impl Pty {
             }
         };
 
-        Ok(Pty { writer: Mutex::new(Some(tx)), master, killer: Mutex::new(killer), gate, exit, pid, size: Mutex::new((cols, rows)) })
+        Ok(Pty { writer: Mutex::new(Some(tx)), master, killer: Mutex::new(killer), flow, run, exit, pid, size: Mutex::new((cols, rows)) })
     }
 
     /// Queues bytes for the shell (never blocks). Ctrl+C bypasses flow control because only *reading* is gated.
@@ -411,7 +436,10 @@ impl Pty {
     }
 
     pub fn resize(&self, cols: u16, rows: u16) {
-        let (cols, rows) = (cols.max(1), rows.max(1));
+        // a collapsed / hidden webview reports 0×0 or 1×N: never reflow the console with that
+        if cols < 2 || rows < 1 {
+            return;
+        }
         let mut size = lock(&self.size);
         if *size == (cols, rows) {
             return;
@@ -424,11 +452,34 @@ impl Pty {
     }
 
     pub fn ack(&self, bytes: u64) {
-        self.gate.ack(bytes);
+        self.flow.ack(bytes);
     }
 
     pub fn unacked(&self) -> u64 {
-        self.gate.unacked()
+        self.flow.stats().unacked
+    }
+
+    /// Rust-authoritative window visibility (false = minimised / hidden → background queueing).
+    pub fn set_ui_visible(&self, visible: bool) {
+        self.flow.set_ui_visible(visible);
+    }
+
+    /// The frontend is alive again: flush the queue.
+    pub fn resume(&self) {
+        self.flow.resume();
+    }
+
+    pub fn flow_stats(&self) -> FlowStats {
+        self.flow.stats()
+    }
+
+    pub fn run_state(&self) -> RunState {
+        lock(&self.run).run
+    }
+
+    /// A command is running or the console produced output recently (keeps the webview at normal memory priority).
+    pub fn busy_within(&self, window: Duration) -> bool {
+        self.run_state().running || self.flow.output_within(window)
     }
 
     /// Terminates the process tree. The exit event follows asynchronously.
@@ -438,7 +489,7 @@ impl Pty {
             kill_tree(pid);
         }
         let _ = lock(&self.killer).kill();
-        self.gate.close();
+        self.flow.close();
         lock(&self.writer).take();
     }
 
@@ -451,6 +502,10 @@ impl Pty {
 pub struct PtyManager {
     map: Mutex<HashMap<String, Arc<Pty>>>,
     next: AtomicU64,
+    /// Window minimised / hidden according to the window events (authoritative).
+    window_hidden: AtomicBool,
+    /// The frontend reported `visible = false` (secondary signal, can only make things *more* hidden).
+    frontend_hidden: AtomicBool,
 }
 
 impl PtyManager {
@@ -458,7 +513,41 @@ impl PtyManager {
         format!("pty-{}", self.next.fetch_add(1, Ordering::SeqCst) + 1)
     }
     pub fn insert(&self, id: String, pty: Arc<Pty>) {
+        if self.is_ui_hidden() {
+            pty.set_ui_visible(false);
+        }
         lock(&self.map).insert(id, pty);
+    }
+    pub fn is_ui_hidden(&self) -> bool {
+        self.window_hidden.load(Ordering::SeqCst) || self.frontend_hidden.load(Ordering::SeqCst)
+    }
+    fn apply_ui(&self) {
+        let visible = !self.is_ui_hidden();
+        let all: Vec<Arc<Pty>> = lock(&self.map).values().cloned().collect();
+        for p in all {
+            p.set_ui_visible(visible);
+        }
+    }
+    /// From the native window events. Becoming visible also forgets an older "frontend hidden" report.
+    pub fn set_window_visible(&self, visible: bool) {
+        self.window_hidden.store(!visible, Ordering::SeqCst);
+        if visible {
+            self.frontend_hidden.store(false, Ordering::SeqCst);
+        }
+        self.apply_ui();
+    }
+    /// From `pty_set_ui_state`: the page's own opinion (`document.visibilityState`); never makes a hidden window visible.
+    pub fn set_frontend_visible(&self, visible: bool) {
+        self.frontend_hidden.store(!visible, Ordering::SeqCst);
+        self.apply_ui();
+    }
+    pub fn running_count(&self) -> usize {
+        let all: Vec<Arc<Pty>> = lock(&self.map).values().cloned().collect();
+        all.iter().filter(|p| p.run_state().running).count()
+    }
+    pub fn any_busy(&self, window: Duration) -> bool {
+        let all: Vec<Arc<Pty>> = lock(&self.map).values().cloned().collect();
+        all.iter().any(|p| p.busy_within(window))
     }
     pub fn get(&self, id: &str) -> Option<Arc<Pty>> {
         lock(&self.map).get(id).cloned()
@@ -486,22 +575,30 @@ mod tests {
     use std::sync::mpsc::channel;
 
     #[test]
-    fn flow_gate_blocks_until_acked() {
-        let gate = Arc::new(FlowGate::new(10));
-        gate.add(11);
-        let g2 = gate.clone();
-        let (tx, rx) = channel();
-        let t = thread::spawn(move || {
-            let ready = g2.wait_ready();
-            tx.send(ready).unwrap();
-        });
-        assert!(rx.recv_timeout(Duration::from_millis(150)).is_err(), "must block while un-acked > limit");
-        gate.ack(5);
-        assert_eq!(rx.recv_timeout(Duration::from_secs(2)), Ok(true));
-        t.join().unwrap();
-        assert_eq!(gate.unacked(), 6);
-        gate.close();
-        assert!(!gate.wait_ready());
+    fn run_tracker_reports_start_and_finish_once() {
+        let inner = Mutex::new(RunInner::default());
+        let seen: Arc<Mutex<Vec<CommandEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let s2 = seen.clone();
+        let hook: CommandHook = Arc::new(move |e| lock(&s2).push(e));
+        apply_scan(&[ScanEvent::CommandEnd(Some(1))], &inner, Some(&hook)); // prompt D without a command: state only
+        assert!(lock(&seen).is_empty());
+        apply_scan(&[ScanEvent::CommandStart], &inner, Some(&hook));
+        assert!(lock(&inner).run.running);
+        thread::sleep(Duration::from_millis(40));
+        apply_scan(&[ScanEvent::CommandEnd(Some(7))], &inner, Some(&hook));
+        let events = lock(&seen).clone();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0], CommandEvent::Started);
+        match events[1] {
+            CommandEvent::Finished { exit_code, duration_ms } => {
+                assert_eq!(exit_code, Some(7));
+                assert!(duration_ms >= 30);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        let st = lock(&inner).run;
+        assert!(!st.running);
+        assert_eq!((st.last_exit, st.commands), (Some(7), 1));
     }
 
     #[cfg(unix)]
