@@ -1,0 +1,12 @@
+/* Stage 07 native shell details; all visual values remain design tokens. */
+.window { opacity: var(--window-opacity, 1); }
+.native-path { display: block; max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); font-size: var(--fs-small); direction: ltr; }
+.is-host-hidden body { display: none; }
+.resize-edge { position: absolute; z-index: 30; }
+.resize-edge.is-n, .resize-edge.is-s { left: 6px; right: 6px; height: 6px; cursor: ns-resize; }
+.resize-edge.is-n { top: 0; } .resize-edge.is-s { bottom: 0; }
+.resize-edge.is-e, .resize-edge.is-w { top: 6px; bottom: 6px; width: 6px; cursor: ew-resize; }
+.resize-edge.is-e { right: 0; } .resize-edge.is-w { left: 0; }
+.resize-edge.is-ne, .resize-edge.is-nw, .resize-edge.is-se, .resize-edge.is-sw { width: 10px; height: 10px; }
+.resize-edge.is-ne { right: 0; top: 0; cursor: nesw-resize; } .resize-edge.is-nw { left: 0; top: 0; cursor: nwse-resize; }
+.resize-edge.is-se { right: 0; bottom: 0; cursor: nwse-resize; } .resize-edge.is-sw { left: 0; bottom: 0; cursor: nesw-resize; }

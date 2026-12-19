@@ -1,0 +1,29 @@
+.pane {
+  position: absolute;
+  inset: 0;
+  padding: var(--term-pad) 0 var(--term-pad) var(--term-pad);
+  background: var(--term-bg);
+  box-shadow: inset 0 1px 0 var(--border);
+  opacity: 0;
+  transition: opacity var(--t-slow) var(--ease-out);
+}
+.pane.is-ready { opacity: 1; }
+.term-host { width: 100%; height: 100%; padding: 0; overflow: hidden; }
+.term-host .xterm { height: 100%; cursor: text; }
+.term-host .xterm-viewport { background: transparent !important; }
+.term-host .xterm .xterm-screen { font-variant-ligatures: normal; }
+
+/* scrollbars (xterm 6 custom scrollbar + native fallback) */
+.term-host .xterm .scrollbar .slider,
+.term-host .xterm-viewport::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--text-2) 28%, transparent) !important;
+  border-radius: 8px;
+  transition: background var(--t-fast);
+}
+.term-host .xterm .scrollbar .slider:hover,
+.term-host .xterm-viewport::-webkit-scrollbar-thumb:hover { background: color-mix(in srgb, var(--accent-2) 55%, transparent) !important; }
+.term-host .xterm-viewport::-webkit-scrollbar { width: 10px; }
+.term-host .xterm-viewport::-webkit-scrollbar-track { background: transparent; }
+
+.term-host .xterm a, .term-host .xterm-link-layer { cursor: pointer; }
+.pane .xterm-decoration-top { z-index: 2; }

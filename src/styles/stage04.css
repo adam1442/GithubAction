@@ -1,0 +1,65 @@
+/* ---- Stage 04: RTL overlay, find bar, link tooltip, copy chip, status chips ---- */
+.rtl-layer {
+  position: absolute; inset: 0; z-index: 1; overflow: hidden; pointer-events: none;
+  contain: layout paint style; font-variant-ligatures: normal; font-kerning: normal; text-rendering: optimizeLegibility;
+}
+.rtl-row { position: absolute; left: 0; right: 0; white-space: pre; overflow: hidden; unicode-bidi: normal; pointer-events: none; }
+.rtl-row > span { unicode-bidi: normal; }
+.rtl-caret { position: absolute; left: 0; top: 0; display: none; border-radius: 1px; pointer-events: none; will-change: transform; }
+.rtl-layer.is-focused .rtl-caret.is-on { display: block; }
+
+.find-bar {
+  position: absolute; top: 10px; right: 22px; z-index: 30; display: flex; align-items: center; gap: 2px;
+  height: 38px; padding: 0 6px 0 10px; border-radius: var(--r-3); border: 1px solid var(--border-strong);
+  background: var(--glass); -webkit-backdrop-filter: blur(18px) saturate(1.3); backdrop-filter: blur(18px) saturate(1.3);
+  box-shadow: var(--shadow-md), 0 0 0 1px color-mix(in srgb, var(--accent-2) 0%, transparent);
+  opacity: 0; visibility: hidden; transform: translateY(-8px) scale(.97); transform-origin: top right;
+  transition: opacity var(--t-med) var(--ease-out), transform var(--t-med) var(--ease-spring), visibility 0s linear var(--t-med), box-shadow var(--t-fast);
+}
+.find-bar.is-open { opacity: 1; visibility: visible; transform: none; transition-delay: 0s; }
+.find-bar:focus-within { box-shadow: var(--shadow-md), 0 0 0 1px color-mix(in srgb, var(--accent-2) 55%, transparent); }
+.find-icon { display: grid; place-items: center; color: var(--text-2); margin-right: 6px; }
+.find-bar { max-width: calc(100% - 28px); }
+.find-input { flex: 1 1 190px; min-width: 70px; width: 190px; height: 28px; border: 0; outline: 0; background: transparent; color: var(--text-0); font: 13px var(--font-ui); }
+.find-input::placeholder { color: var(--text-3); }
+.find-bar.is-empty .find-input { color: var(--danger); }
+.find-count { min-width: 54px; padding: 0 6px; text-align: right; font: 11.5px var(--font-ui); font-variant-numeric: tabular-nums; color: var(--text-2); white-space: nowrap; }
+.find-bar.is-empty .find-count { color: var(--danger); }
+.find-toggle, .find-btn {
+  display: grid; place-items: center; min-width: 26px; height: 26px; padding: 0 5px; border: 0; border-radius: var(--r-1);
+  background: transparent; color: var(--text-2); font: 600 11.5px var(--font-term); cursor: pointer;
+  transition: background var(--t-fast), color var(--t-fast), transform var(--t-fast) var(--ease-spring);
+}
+.find-toggle:hover, .find-btn:hover { background: var(--surface-hover); color: var(--text-0); }
+.find-toggle:active, .find-btn:active { transform: scale(.92); }
+.find-toggle.is-on { background: color-mix(in srgb, var(--accent-2) 22%, transparent); color: var(--accent-2); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-2) 45%, transparent); }
+.find-toggle .u { text-decoration: underline; text-underline-offset: 2px; }
+.find-bar i { width: 1px; height: 16px; margin: 0 4px; background: var(--border-strong); }
+.find-prev svg { transform: rotate(180deg); }
+.find-toggle:focus-visible, .find-btn:focus-visible { outline: none; box-shadow: var(--ring); }
+
+.link-tip, .copy-chip {
+  position: absolute; z-index: 40; pointer-events: none; padding: 4px 9px; border-radius: var(--r-1); white-space: nowrap;
+  font: 500 11.5px var(--font-ui); color: var(--text-0); background: var(--glass); border: 1px solid var(--border-strong);
+  -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); box-shadow: var(--shadow-sm);
+}
+.link-tip { opacity: 0; transform: translateY(3px); transition: opacity var(--t-fast) var(--ease-out), transform var(--t-fast) var(--ease-out); }
+.link-tip.is-on { opacity: 1; transform: none; }
+.link-tip kbd { margin-right: 4px; }
+.copy-chip { display: inline-flex; align-items: center; gap: 6px; color: var(--success); animation: chip-out 900ms var(--ease-out) forwards; }
+.copy-chip svg { width: 12px; height: 12px; }
+@keyframes chip-out { 0% { opacity: 0; transform: translateY(4px) scale(.96); } 12% { opacity: 1; transform: none; } 70% { opacity: 1; } 100% { opacity: 0; transform: translateY(-4px); } }
+
+.sb-rtl, .sb-mouse { cursor: default; }
+button.sb-rtl { border: 0; background: transparent; font: inherit; color: inherit; cursor: pointer; }
+.sb-rtl { color: var(--accent-2); }
+.sb-rtl:hover { background: var(--surface-hover); }
+
+/* ---- command palette modes ---- */
+.pal-mode { padding: 2px 8px; border-radius: 999px; font: 600 11px var(--font-ui); letter-spacing: .02em; color: var(--accent-2); background: color-mix(in srgb, var(--accent-2) 16%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-2) 35%, transparent); white-space: nowrap; }
+.pal-item mark { background: none; color: var(--accent-2); font-weight: 650; text-shadow: 0 0 12px color-mix(in srgb, var(--accent-2) 40%, transparent); }
+.pal-group { padding: 10px 14px 4px; font: 600 10.5px var(--font-ui); letter-spacing: .08em; text-transform: uppercase; color: var(--text-3); }
+.pal-modes { margin-left: auto; display: inline-flex; gap: 3px; }
+.pal-prefix { display: grid; place-items: center; padding: 2px; border: 0; border-radius: 6px; background: transparent; cursor: pointer; opacity: .65; transition: opacity var(--t-fast), background var(--t-fast); }
+.pal-prefix:hover, .pal-prefix.is-on { opacity: 1; background: var(--surface-hover); }
+.pal-prefix.is-on kbd { color: var(--accent-2); }

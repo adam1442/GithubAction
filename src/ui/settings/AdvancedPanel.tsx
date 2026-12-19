@@ -1,0 +1,93 @@
+import { useRef, useState } from 'preact/hooks';
+import { migrateSettings, validateSettings, type Settings } from '../../app/settingsSchema';
+import { replaceSettings, resetSettings, updateSettings } from '../../app/settings';
+import { appStore } from '../../app/store';
+import { toast } from '../Toasts';
+import { Icon } from '../icons';
+import { copyText, downloadText, pickTextFile } from './files';
+
+interface Issue { line: number; message: string }
+
+const editable = (s: Settings): string => { const { customThemes: _t, ...rest } = s; return JSON.stringify(rest, null, 2); };
+
+/** Parses + validates the text. `line` is 0-based. */
+function check(text: string): { issues: Issue[]; value?: Settings } {
+  let parsed: unknown;
+  try { parsed = JSON.parse(text); } catch (err) {
+    const msg = String((err as Error).message);
+    const lc = /line (\d+) column (\d+)/.exec(msg);
+    const pos = /position (\d+)/.exec(msg);
+    const line = lc ? +lc[1] - 1 : pos ? text.slice(0, +pos[1]).split('\n').length - 1 : 0;
+    return { issues: [{ line, message: `Invalid JSON — ${msg.replace(/^JSON\.parse: /, '')}` }] };
+  }
+  const { value, errors } = validateSettings(migrateSettings({ ...(parsed as object), customThemes: appStore.get().settings.customThemes }));
+  const lines = text.split('\n');
+  const issues = errors.map((e) => {
+    const leaf = e.path.split('.').pop() ?? '';
+    const at = lines.findIndex((l) => l.includes(`"${leaf}"`));
+    return { line: Math.max(0, at), message: `${e.path || 'root'}: ${e.message}` };
+  });
+  return { issues, value };
+}
+
+export function AdvancedPanel() {
+  const [text, setText] = useState(() => editable(appStore.get().settings));
+  const [state, setState] = useState<{ issues: Issue[] }>({ issues: [] });
+  const [armed, setArmed] = useState(false);
+  const mirror = useRef<HTMLPreElement>(null);
+
+  const onText = (t: string): void => {
+    setText(t);
+    const res = check(t);
+    setState({ issues: res.issues });
+    if (!res.issues.length && res.value) updateSettings({ ...res.value, customThemes: appStore.get().settings.customThemes });
+  };
+  const bad = new Set(state.issues.map((i) => i.line));
+  const full = (): string => JSON.stringify(appStore.get().settings, null, 2);
+
+  return (
+    <div class="adv">
+      <div class="adv-bar">
+        <span class={`adv-status ${state.issues.length ? 'is-bad' : 'is-good'}`}>
+          <Icon name={state.issues.length ? 'alertCircle' : 'checkCircle'} size={14} />
+          {state.issues.length ? `${state.issues.length} problem${state.issues.length > 1 ? 's' : ''} — not applied` : 'Valid · changes apply live'}
+        </span>
+        <span class="foot-spacer" />
+        <button type="button" class="btn-ghost is-sm" onClick={() => { setText(editable(appStore.get().settings)); setState({ issues: [] }); }}><Icon name="rotateCcw" size={14} /> Reload</button>
+        <button type="button" class="btn-ghost is-sm" onClick={() => downloadText('kekenik-settings.json', full())}><Icon name="download" size={14} /> Export</button>
+        <button type="button" class="btn-ghost is-sm" onClick={() => void copyText(full()).then(() => toast('Settings JSON copied', 'success', { duration: 1400 }))}><Icon name="clipboard" size={14} /> Copy</button>
+        <button type="button" class="btn-ghost is-sm" onClick={async () => {
+          const t = await pickTextFile('.json,application/json');
+          if (t === null) return;
+          try {
+            const { value, errors } = validateSettings(migrateSettings(JSON.parse(t)));
+            replaceSettings({ ...value, onboarded: true });
+            setText(editable(appStore.get().settings));
+            setState({ issues: [] });
+            toast(errors.length ? `Imported with ${errors.length} ignored entr${errors.length > 1 ? 'ies' : 'y'}` : 'Settings imported', errors.length ? 'warn' : 'success', { duration: 2400 });
+          } catch { toast('That file is not valid JSON', 'danger'); }
+        }}><Icon name="upload" size={14} /> Import</button>
+      </div>
+      <div class="adv-editor">
+        <pre ref={mirror} class="adv-mirror" aria-hidden="true">{text.split('\n').map((l, i) => <span key={i} class={bad.has(i) ? 'is-err' : ''}>{l || ' '}{'\n'}</span>)}</pre>
+        <textarea class="adv-text" spellcheck={false} value={text} aria-label="Settings JSON" aria-invalid={state.issues.length > 0}
+          onInput={(e) => onText((e.currentTarget as HTMLTextAreaElement).value)}
+          onScroll={(e) => { const t = e.currentTarget as HTMLTextAreaElement; if (mirror.current) { mirror.current.scrollTop = t.scrollTop; mirror.current.scrollLeft = t.scrollLeft; } }} />
+      </div>
+      {state.issues.length > 0 && (
+        <ul class="adv-issues">{state.issues.map((i, k) => <li key={k}><code>Line {i.line + 1}</code> {i.message}</li>)}</ul>
+      )}
+      <div class="adv-danger">
+        <div><h4>Reset all settings</h4><p>Restores every setting to its default. Themes you created are removed. Profiles and tabs are kept.</p></div>
+        <button type="button" class={`btn-ghost is-danger ${armed ? 'is-armed' : ''}`} onBlur={() => setArmed(false)} onClick={() => {
+          if (!armed) { setArmed(true); return; }
+          resetSettings();
+          setText(editable(appStore.get().settings));
+          setState({ issues: [] });
+          setArmed(false);
+          toast('Settings reset to defaults', 'info', { duration: 2000 });
+        }}><Icon name="trash" size={14} /> {armed ? 'Click again to confirm' : 'Reset all'}</button>
+      </div>
+    </div>
+  );
+}

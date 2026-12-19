@@ -1,0 +1,107 @@
+name: Build Windows portable
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Optional version override
+        required: false
+        type: string
+      low_memory_hint:
+        description: Enable the optional WebView2 low-memory hint
+        required: false
+        default: false
+        type: boolean
+      release:
+        description: Publish a GitHub release
+        required: false
+        default: false
+        type: boolean
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-portable-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-portable:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - name: Install frontend dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Check Rust before compiling the app
+        run: |
+          cargo check --manifest-path src-tauri/Cargo.toml --locked 2>&1 | Tee-Object -FilePath cargo-check.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Test platform-independent core
+        run: cargo test -p kekenik-core
+      - name: Build portable executable
+        env:
+          CARGO_INCREMENTAL: 0
+          LOW_MEMORY_HINT: ${{ inputs.low_memory_hint }}
+        run: |
+          $features = ''
+          if ($env:LOW_MEMORY_HINT -eq 'true') { $features = '--features webview2-low-memory' }
+          npm run tauri build -- --no-bundle --target x86_64-pc-windows-msvc $features
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Assemble portable ZIP and checksum
+        env:
+          VERSION_INPUT: ${{ inputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exes = Get-ChildItem 'src-tauri/target/x86_64-pc-windows-msvc/release/*.exe' -ErrorAction SilentlyContinue
+          if (-not $exes) { $exes = Get-ChildItem 'src-tauri/target/release/*.exe' -ErrorAction SilentlyContinue }
+          if (-not $exes) { throw 'No Windows executable was produced.' }
+          $version = if ($env:VERSION_INPUT) { $env:VERSION_INPUT } else { (Get-Content package.json | ConvertFrom-Json).version }
+          $name = "Kekenik-Terminal-$version-win10-x64-portable"
+          $package = Join-Path 'dist-portable' $name
+          New-Item -ItemType Directory -Path $package -Force | Out-Null
+          Copy-Item $exes[0].FullName (Join-Path $package 'Kekenik Terminal.exe')
+          New-Item -ItemType Directory -Path (Join-Path $package 'scripts/windows') -Force | Out-Null
+          Copy-Item 'scripts/windows/*.ps1' (Join-Path $package 'scripts/windows')
+          Copy-Item 'scripts/windows/README-PORTABLE.txt' (Join-Path $package 'README-PORTABLE.txt')
+          New-Item -ItemType Directory -Path (Join-Path $package 'KekenikData') -Force | Out-Null
+          Set-Content (Join-Path $package 'KekenikData/README.txt') 'Runtime data is created here on first launch.'
+          Compress-Archive -Path $package -DestinationPath "dist-portable/$name.zip" -Force
+          $hash = Get-FileHash "dist-portable/$name.zip" -Algorithm SHA256
+          Set-Content "dist-portable/$name.zip.sha256" "$($hash.Hash)  $name.zip"
+      - name: Upload portable artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: kekenik-windows-portable
+          path: |
+            dist-portable/*.zip
+            dist-portable/*.sha256
+          retention-days: 30
+      - name: Upload compiler log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kekenik-cargo-log
+          path: cargo-check.log
+          retention-days: 7
+      - name: Publish release
+        if: inputs.release == true || startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist-portable/*.zip
+            dist-portable/*.sha256

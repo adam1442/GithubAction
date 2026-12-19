@@ -1,0 +1,60 @@
+/* Visual polish layer: static grain on glass surfaces, effects levels, density, corners, bell, scrollbars. Zero idle cost. */
+
+/* One-shot window open (the only startup animation) */
+.window { animation: win-open 200ms var(--ease-out) backwards; background: color-mix(in srgb, var(--bg-1) calc(var(--win-alpha, 1) * 100%), transparent); }
+@keyframes win-open { from { opacity: 0; transform: translateY(6px) scale(0.992); } }
+
+/* Static noise on glass surfaces (never on the terminal canvas) */
+.modal, .menu, .k-pop, .toast { position: relative; }
+.menu, .k-pop { position: fixed; }
+.modal::after, .menu::after, .k-pop::after, .toast::after {
+  content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+  background-image: var(--grain); opacity: 0.035; mix-blend-mode: overlay;
+}
+.modal > *, .menu > *, .k-pop > * { position: relative; z-index: 1; }
+.modal::after, .menu::after, .k-pop::after, .toast::after { z-index: 2; }
+
+/* Typography details */
+.statusbar, .sb-item, .tab-panes, .k-slider output, .k-stepper input { font-variant-numeric: tabular-nums; }
+
+/* Thin, auto-fading scrollbars */
+* { scrollbar-width: thin; scrollbar-color: transparent transparent; }
+*:hover { scrollbar-color: color-mix(in srgb, var(--text-3) 55%, transparent) transparent; }
+
+/* Density */
+html[data-density='compact'] { --titlebar-h: 32px; --statusbar-h: 22px; --fs-ui: 12px; }
+html[data-density='compact'] .menu-item { height: 28px; }
+html[data-density='compact'] .srow { padding-block: 9px; }
+
+/* Rounded corners off */
+html[data-round='off'] { --r-1: 2px; --r-2: 3px; --r-3: 4px; --r-4: 6px; }
+
+/* Tab bar: hide the tab strip while only one tab exists */
+.tb-tabs { transition: opacity var(--t-med) var(--ease-out); }
+html[data-tabbar='auto'][data-single-tab] .tb-tabs { flex: 0 0 0 !important; width: 0 !important; min-width: 0 !important; max-width: 0; overflow: hidden; opacity: 0; pointer-events: none; }
+
+/* Visual bell */
+.pane.bell-flash::after { content: ''; position: absolute; inset: 0; pointer-events: none; background: var(--accent); animation: bell-flash 190ms ease-out forwards; }
+@keyframes bell-flash { from { opacity: 0.2; } to { opacity: 0; } }
+
+/* Multi-line paste confirmation */
+.paste-preview { margin: 0; padding: 12px 14px; border-radius: var(--r-2); background: var(--bg-0); box-shadow: inset 0 0 0 1px var(--border); color: var(--text-1); font: 12px/1.55 var(--font-term); max-height: 240px; overflow: auto; white-space: pre-wrap; word-break: break-all; user-select: text; }
+.foot-check { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-2); }
+.foot-check input { accent-color: var(--accent); width: 14px; height: 14px; }
+
+/* ───────── Effects levels ───────── */
+html[data-fx='balanced'] .modal-backdrop { backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px); }
+html[data-fx='balanced'] :is(.menu, .modal, .k-pop, .toast, .titlebar) { backdrop-filter: blur(8px) !important; -webkit-backdrop-filter: blur(8px) !important; }
+html[data-fx='balanced'] { --shadow-glow: 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent), 0 4px 14px -6px color-mix(in srgb, var(--accent) 45%, transparent); }
+html[data-fx='balanced'] :is(.modal, .menu, .k-pop, .toast)::after { display: none; }
+
+html[data-fx='minimal'] { --shadow-glow: 0 0 0 1px color-mix(in srgb, var(--accent) 60%, transparent); --shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.35), 0 0 0 1px var(--border-strong); }
+html[data-fx='minimal'] *:not(.bell-flash),
+html[data-fx='minimal'] *:not(.bell-flash)::before,
+html[data-fx='minimal'] *:not(.bell-flash)::after {
+  backdrop-filter: none !important; -webkit-backdrop-filter: none !important;
+  animation-duration: 0.01ms !important; animation-delay: 0s !important; transition-duration: 0.01ms !important; transition-delay: 0s !important;
+}
+html[data-fx='minimal'] :is(.modal, .menu, .k-pop, .toast)::after { display: none; }
+html[data-fx='minimal'] .modal-backdrop { background: color-mix(in srgb, var(--bg-0) 72%, transparent); }
+html[data-fx='minimal'] .tab-layer.is-multi .leaf.is-focused::after { box-shadow: inset 0 0 0 1px var(--accent); }

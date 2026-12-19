@@ -1,0 +1,130 @@
+// THE BACKEND CONTRACT — documented in docs/BACKEND_CONTRACT.md. Stage 07 implements it 1:1 in Rust.
+export interface ProfileDef {
+  id: string;
+  name: string;
+  kind: 'pwsh' | 'powershell' | 'cmd' | 'gitbash' | 'wsl' | 'custom';
+  command: string;
+  args: string[];
+  cwd?: string;
+  env?: Record<string, string>;
+  icon?: string;
+  color?: string;
+  detected: boolean;
+  /** Stage 02 (optional, additive): accent colour, theme override, font-size override, hidden from the new-tab dropdown. */
+  accent?: string;
+  themeId?: string;
+  fontSize?: number;
+  hidden?: boolean;
+}
+
+export interface SpawnOptions {
+  profileId: string;
+  cwd?: string;
+  cols: number;
+  rows: number;
+  env?: Record<string, string>;
+  /** Stage 02 (additive): inline profile for frontend-owned (custom/overridden) profiles; backends must prefer it over `profileId` lookup. */
+  profile?: ProfileDef;
+}
+
+export interface PtyHandle {
+  id: string;
+  onData(cb: (data: Uint8Array) => void): () => void;
+  onExit(cb: (code: number | null) => void): () => void;
+  write(data: string | Uint8Array): void;
+  resize(cols: number, rows: number): void;
+  /** Flow control: call with the byte length after xterm's write callback fired. */
+  ack(bytes: number): void;
+  kill(): Promise<void>;
+  getCwd(): Promise<string | null>;
+}
+
+export interface GitFileChange {
+  path: string;
+  origPath?: string;
+  index: string;
+  worktree: string;
+  kind: 'modified' | 'added' | 'deleted' | 'renamed' | 'untracked' | 'conflicted' | 'typechange';
+}
+
+export interface GitStatus {
+  root: string;
+  branch: string | null;
+  upstream?: string;
+  ahead: number;
+  behind: number;
+  detached: boolean;
+  staged: GitFileChange[];
+  unstaged: GitFileChange[];
+  untracked: GitFileChange[];
+  conflicted: GitFileChange[];
+  stashCount: number;
+  operation?: 'merge' | 'rebase' | 'cherry-pick' | 'bisect';
+  /** Short hash of HEAD when `detached` (Stage 05, additive). */
+  head?: string;
+  /** Number of entries dropped because `GitStatusOptions.limit` was reached (Stage 05, additive). */
+  truncated?: number;
+}
+
+/** Stage 05 (additive). Rust: `--untracked-files=<untracked>`, `--ignore-submodules=all` when `ignoreSubmodules`, entries beyond `limit` are counted in `truncated`. */
+export interface GitStatusOptions { untracked?: 'normal' | 'all' | 'no'; limit?: number; ignoreSubmodules?: boolean }
+export interface GitLogOptions { all?: boolean }
+
+export interface GitBranchInfo { name: string; current: boolean; remote: boolean; upstream?: string; ahead?: number; behind?: number; subject?: string }
+export interface GitLogEntry {
+  hash: string;
+  short: string;
+  parents: string[];
+  refs: string[];
+  /** Author name (`%an`). */
+  author: string;
+  email?: string;
+  /** Strict ISO 8601 author date (`%aI`). */
+  date: string;
+  subject: string;
+}
+
+export interface Backend {
+  readonly kind: 'mock' | 'tauri';
+  readonly platform: 'windows' | 'web';
+  listProfiles(): Promise<ProfileDef[]>;
+  spawn(o: SpawnOptions): Promise<PtyHandle>;
+  git: {
+    status(cwd: string, opts?: GitStatusOptions): Promise<GitStatus | null>;
+    branches(cwd: string): Promise<GitBranchInfo[]>;
+    log(cwd: string, limit: number, opts?: GitLogOptions): Promise<GitLogEntry[]>;
+    /** `opts.context` → `-U<n>` (Stage 05, additive). An untracked `path` yields a new-file diff (`--no-index /dev/null`). */
+    diff(cwd: string, path?: string, staged?: boolean, opts?: { context?: number }): Promise<string>;
+    stage(cwd: string, paths: string[]): Promise<void>;
+    unstage(cwd: string, paths: string[]): Promise<void>;
+    commit(cwd: string, message: string, amend?: boolean): Promise<void>;
+    checkout(cwd: string, ref: string, opts?: { create?: boolean }): Promise<void>;
+    /** Stage 05: patch of one commit (`git show --format= --patch`). Empty for merges. */
+    show(cwd: string, hash: string): Promise<string>;
+  };
+  storage: { load(key: string): Promise<string | null>; save(key: string, value: string): Promise<void> };
+  clipboard: { readText(): Promise<string>; writeText(t: string): Promise<void> };
+  window: {
+    minimize(): Promise<void>;
+    toggleMaximize(): Promise<void>;
+    close(): Promise<void>;
+    isMaximized(): Promise<boolean>;
+    setAlwaysOnTop(v: boolean): Promise<void>;
+    startDragging(): Promise<void>;
+    onMaximizeChange(cb: (m: boolean) => void): () => void;
+  };
+  system: {
+    openExternal(url: string): Promise<void>;
+    appVersion(): Promise<string>;
+    dataDir(): Promise<string | null>;
+    explorerIntegration: { supported: boolean; status(): Promise<boolean>; set(enabled: boolean): Promise<void>; path(): Promise<string> };
+    onOpenRequest(cb: (r: { cwd?: string; profileId?: string }) => void): () => void;
+  };
+}
+
+declare global {
+  interface Window {
+    __TAURI_INTERNALS__?: unknown;
+    __kekenikDebug?: Record<string, unknown>;
+  }
+}

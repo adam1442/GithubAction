@@ -1,0 +1,18 @@
+/* Command palette */
+.modal-backdrop:has(.is-palette) { place-items: start center; padding-top: 13vh; }
+.modal.is-palette { width: min(640px, 92vw); max-height: 62vh; background: var(--glass); backdrop-filter: blur(22px) saturate(1.3); -webkit-backdrop-filter: blur(22px) saturate(1.3); }
+.pal { display: flex; flex-direction: column; min-height: 0; max-height: 62vh; }
+.pal-input { display: flex; align-items: center; gap: 12px; padding: 0 16px; height: 54px; flex: none; color: var(--text-2); border-bottom: 1px solid var(--border); }
+.pal-input input { flex: 1; min-width: 0; height: 100%; background: none; border: 0; color: var(--text-0); font: 500 15px var(--font-ui); user-select: text; caret-color: var(--accent-3); }
+.pal-input input::placeholder { color: var(--text-3); }
+.pal-list { overflow: auto; padding: 6px; display: flex; flex-direction: column; gap: 1px; }
+.pal-item { display: flex; align-items: center; gap: 10px; min-height: 38px; padding: 0 10px; border-radius: var(--r-2); color: var(--text-1); transition: background var(--t-fast) var(--ease-out); position: relative; }
+.pal-item.is-on { color: var(--text-0); background: linear-gradient(100deg, color-mix(in srgb, var(--accent) 22%, transparent), color-mix(in srgb, var(--accent-2) 10%, transparent)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 40%, transparent); }
+.pal-ico { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 7px; background: var(--surface); color: var(--text-2); }
+.pal-item.is-on .pal-ico { color: var(--accent-2); }
+.pal-dots { display: flex; gap: 3px; width: 24px; flex-wrap: wrap; } 
+.pal-dots i { width: 7px; height: 7px; border-radius: 50%; }
+.pal-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pal-cat { font-size: 11px; color: var(--text-3); }
+.pal-foot { display: flex; gap: 16px; padding: 8px 16px; border-top: 1px solid var(--border); font-size: 11px; color: var(--text-3); flex: none; }
+.pal-foot kbd { margin-right: 4px; }

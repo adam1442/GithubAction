@@ -1,0 +1,97 @@
+/* Stage 06 — containment, accessibility, robustness surfaces, loading skeletons, debug HUD. Tokens only. */
+
+/* ── containment: panes and side panels never invalidate the rest of the window */
+.pane { contain: layout paint style; }
+.gp { contain: layout paint style; }
+.set-group { content-visibility: auto; contain-intrinsic-size: auto 320px; }
+
+/* host window hidden/minimized (desktop hook): nothing is visible, xterm's IntersectionObserver pauses rendering */
+html.is-host-hidden body { display: none; }
+
+/* ── a11y: contrast + motion */
+@media (prefers-contrast: more) {
+  :root {
+    --border: rgba(200, 210, 255, 0.4);
+    --border-strong: rgba(224, 230, 255, 0.72);
+    --text-2: #c4cbe8;
+    --text-3: #b0b8da;
+    --surface-hover: rgba(176, 186, 255, 0.18);
+    --surface-active: rgba(176, 186, 255, 0.26);
+    --ring: 0 0 0 2px var(--bg-1), 0 0 0 5px var(--accent-2);
+  }
+  .toast, .menu, .modal { box-shadow: var(--shadow-lg), inset 0 0 0 1px var(--border-strong); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .skel-bar { animation: none; }
+  .spawn-err { animation: none; }
+}
+
+/* ── toasts are dismissable by click */
+.toasts .toast { pointer-events: auto; cursor: pointer; }
+
+/* ── settings helpers */
+.k-inline { display: inline-flex; align-items: center; gap: var(--s-3); }
+.k-chipbtn {
+  height: 28px; padding: 0 var(--s-3); border-radius: var(--r-1); font-size: 12px; font-weight: 500; color: var(--text-1);
+  background: var(--surface); box-shadow: inset 0 0 0 1px var(--border);
+  transition: background var(--t-fast) var(--ease-out), color var(--t-fast), transform var(--t-fast) var(--ease-out);
+}
+.k-chipbtn:hover { background: var(--surface-hover); color: var(--text-0); }
+.k-chipbtn:active { transform: scale(0.97); }
+.k-chipbtn:focus-visible { outline: none; box-shadow: var(--ring); }
+
+/* ── spawn failure card (inside the pane) */
+.spawn-err {
+  position: absolute; inset: 0; z-index: 5; display: grid; place-items: center; padding: var(--s-6);
+  background: color-mix(in srgb, var(--term-bg) 88%, transparent);
+  animation: fade-in var(--t-med) var(--ease-out);
+}
+.spawn-err-card {
+  display: flex; flex-direction: column; align-items: flex-start; gap: var(--s-2); width: 100%; max-width: 420px; padding: var(--s-6);
+  border-radius: var(--r-3); background: var(--bg-2); box-shadow: var(--shadow-lg), inset 0 0 0 1px var(--border-strong);
+}
+.spawn-err-ico { display: grid; place-items: center; width: 36px; height: 36px; margin-bottom: var(--s-1); border-radius: var(--r-2); color: var(--danger); background: color-mix(in srgb, var(--danger) 14%, transparent); }
+.spawn-err-card h3 { margin: 0; font: 600 15px/1.3 var(--font-ui); letter-spacing: -0.01em; color: var(--text-0); }
+.spawn-err-msg { margin: 0; font: 400 12.5px/1.55 var(--font-ui); color: var(--text-1); overflow-wrap: anywhere; user-select: text; }
+.spawn-err-actions { display: flex; gap: var(--s-2); margin-top: var(--s-3); }
+.se-btn, .eb-btn {
+  height: 32px; padding: 0 var(--s-4); border-radius: var(--r-2); font: 500 12.5px var(--font-ui); color: var(--text-0);
+  background: var(--surface-hover); box-shadow: inset 0 0 0 1px var(--border);
+  transition: background var(--t-fast) var(--ease-out), transform var(--t-fast) var(--ease-out);
+}
+.se-btn:hover, .eb-btn:hover { background: var(--surface-active); }
+.se-btn:active, .eb-btn:active { transform: scale(0.97); }
+.se-btn:focus-visible, .eb-btn:focus-visible { outline: none; box-shadow: var(--ring); }
+.se-btn.is-primary { background: var(--accent-gradient); color: var(--bg-0); font-weight: 600; box-shadow: none; }
+
+/* ── error boundary */
+.eb { display: grid; place-items: center; padding: var(--s-4); }
+.eb:not(.is-floating) { padding: 0; }
+.eb.is-floating { position: fixed; inset: 0; z-index: 120; background: color-mix(in srgb, var(--bg-0) 70%, transparent); }
+.eb-card { display: flex; flex-direction: column; align-items: flex-start; gap: var(--s-2); max-width: 380px; padding: var(--s-5); border-radius: var(--r-3); background: var(--bg-2); box-shadow: var(--shadow-lg); font-size: 12.5px; color: var(--text-1); }
+.eb-card strong { font-size: 14px; color: var(--text-0); }
+.eb-card p { margin: 0 0 var(--s-2); color: var(--text-2); overflow-wrap: anywhere; }
+
+/* ── loading skeleton: exists ONLY while a lazy chunk loads (appears after 160 ms, removed on load) */
+.skel-wrap { position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; pointer-events: none; }
+.skel-card {
+  display: flex; flex-direction: column; gap: var(--s-3); width: min(560px, 86vw); padding: var(--s-8); border-radius: var(--r-4);
+  background: var(--bg-2); box-shadow: var(--shadow-lg); opacity: 0; animation: skel-in var(--t-med) var(--ease-out) 160ms forwards;
+}
+.skel-bar {
+  display: block; height: 12px; border-radius: var(--r-1); background: linear-gradient(90deg, var(--surface) 0%, var(--surface-active) 50%, var(--surface) 100%);
+  background-size: 200% 100%; animation: skel-shimmer 1.2s linear infinite;
+}
+.skel-bar.is-title { width: 40%; height: 18px; margin-bottom: var(--s-2); }
+.skel-bar.is-short { width: 62%; }
+@keyframes skel-in { to { opacity: 1; } }
+@keyframes skel-shimmer { to { background-position: -200% 0; } }
+
+/* ── debug HUD (only with ?debug=1) */
+.dbg-hud { position: fixed; left: var(--s-2); bottom: calc(var(--statusbar-h) + var(--s-3)); z-index: 200; font: 11px/1.4 var(--font-term); }
+.dbg-tab { height: 22px; padding: 0 var(--s-2); border-radius: var(--r-1); color: var(--text-1); background: var(--glass); box-shadow: inset 0 0 0 1px var(--border-strong); }
+.dbg-body { margin-top: var(--s-1); width: 380px; padding: var(--s-2); border-radius: var(--r-2); background: var(--bg-2); box-shadow: var(--shadow-lg); }
+.dbg-actions { display: flex; flex-wrap: wrap; gap: var(--s-1); margin-bottom: var(--s-2); }
+.dbg-actions button { height: 22px; padding: 0 var(--s-2); border-radius: var(--r-1); color: var(--text-0); background: var(--surface-hover); }
+.dbg-actions button:disabled { opacity: 0.5; }
+.dbg-out { margin: 0; max-height: 260px; overflow: auto; color: var(--text-1); white-space: pre-wrap; user-select: text; }

@@ -1,0 +1,197 @@
+/* ---------- Desktop backdrop (web preview only) ---------- */
+.desktop {
+  position: fixed;
+  inset: 0;
+  background:
+    radial-gradient(60% 55% at 12% 8%, color-mix(in srgb, var(--accent) 26%, transparent), transparent 70%),
+    radial-gradient(50% 50% at 92% 18%, color-mix(in srgb, var(--accent-2) 16%, transparent), transparent 70%),
+    radial-gradient(60% 60% at 70% 105%, color-mix(in srgb, var(--accent-3) 18%, transparent), transparent 70%),
+    var(--bg-0);
+}
+.desktop::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background-image: var(--grain);
+  opacity: 0.035;
+  pointer-events: none;
+}
+
+/* ---------- Window ---------- */
+.window {
+  position: absolute;
+  inset: var(--win-gap);
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-1);
+  border-radius: var(--r-3);
+  box-shadow: var(--shadow-lg);
+  overflow: hidden;
+  transition: inset var(--t-med) var(--ease-out), border-radius var(--t-med) var(--ease-out), opacity var(--t-med) var(--ease-out), transform var(--t-med) var(--ease-out);
+}
+.is-maximized .window { inset: 0; border-radius: 0; box-shadow: none; }
+@media (max-width: 860px), (max-height: 560px) {
+  .window { inset: 0; border-radius: 0; box-shadow: none; }
+}
+.is-closed .window { opacity: 0; transform: scale(0.97); pointer-events: none; visibility: hidden; transition: opacity var(--t-med) var(--ease-out), transform var(--t-med) var(--ease-out), visibility 0s linear var(--t-med); }
+
+/* ---------- Titlebar ---------- */
+.titlebar {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  height: var(--titlebar-h);
+  flex: none;
+  background: linear-gradient(to bottom, var(--bg-2), var(--bg-1));
+  border-bottom: 1px solid var(--border);
+}
+.titlebar::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background-image: var(--grain);
+  opacity: 0.03;
+  pointer-events: none;
+}
+.tb-brand { display: flex; align-items: center; justify-content: center; width: 44px; flex: none; }
+.tb-logo { filter: drop-shadow(0 0 8px color-mix(in srgb, var(--accent) 55%, transparent)); }
+.icon-btn {
+  display: grid; place-items: center;
+  width: 28px; height: 28px;
+  margin: 0 2px 4px 4px;
+  align-self: flex-end;
+  border-radius: var(--r-2);
+  color: var(--text-2);
+  transition: background var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out), transform var(--t-fast) var(--ease-spring);
+}
+.icon-btn:hover { background: var(--surface-hover); color: var(--text-0); }
+.icon-btn:active { transform: scale(0.92); background: var(--surface-active); }
+
+.win-controls { display: flex; flex: none; }
+.win-btn {
+  display: grid; place-items: center;
+  width: 46px; height: var(--titlebar-h);
+  color: var(--text-1);
+  transition: background var(--t-fast) linear, color var(--t-fast) linear;
+}
+.win-btn:hover { background: var(--surface-active); color: var(--text-0); }
+.win-btn:active { background: var(--surface-hover); }
+.win-btn.is-close:hover { background: var(--win-close-hover); color: #fff; }
+.win-btn:focus-visible { box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--accent-2) 75%, transparent); border-radius: 0; }
+.is-maximized .win-btn.is-close { border-top-right-radius: 0; }
+
+/* ---------- Pane host ---------- */
+.pane-host { position: relative; flex: 1; min-height: 0; background: var(--term-bg); }
+
+/* ---------- Status bar ---------- */
+.statusbar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: var(--statusbar-h);
+  flex: none;
+  padding: 0 var(--s-3);
+  font-size: var(--fs-small);
+  color: var(--text-2);
+  background: linear-gradient(to top, var(--bg-2), var(--bg-1));
+  border-top: 1px solid var(--border);
+}
+.statusbar::before { content: ''; position: absolute; inset: 0; background-image: var(--grain); opacity: 0.03; pointer-events: none; }
+.sb-group { display: flex; align-items: center; gap: var(--s-1); min-width: 0; }
+.sb-center { flex: 1; display: flex; justify-content: center; }
+.sb-item {
+  display: flex; align-items: center; gap: 6px;
+  height: 20px; padding: 0 var(--s-2);
+  border-radius: var(--r-1);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  transition: background var(--t-fast), color var(--t-fast);
+}
+button.sb-item:hover, .sb-item.is-interactive:hover { background: var(--surface-hover); color: var(--text-0); }
+.sb-profile { color: var(--text-1); font-weight: 500; }
+.sb-profile svg { color: var(--profile-color, var(--accent-2)); }
+.sb-badge {
+  gap: 6px;
+  color: var(--text-1);
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+.sb-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent-gradient); box-shadow: 0 0 8px color-mix(in srgb, var(--accent-2) 70%, transparent); }
+
+/* ---------- Toasts ---------- */
+.toasts {
+  position: fixed;
+  right: var(--s-4); bottom: calc(var(--s-4) + var(--win-gap));
+  display: flex; flex-direction: column; gap: var(--s-2); align-items: flex-end;
+  z-index: 50; pointer-events: none;
+}
+.toast {
+  display: flex; align-items: center; gap: var(--s-3);
+  max-width: 360px;
+  padding: 10px 14px 10px 12px;
+  border-radius: var(--r-3);
+  color: var(--text-0);
+  background: var(--glass);
+  backdrop-filter: blur(18px) saturate(1.4);
+  -webkit-backdrop-filter: blur(18px) saturate(1.4);
+  box-shadow: var(--shadow-md), inset 0 0 0 1px var(--border-strong);
+  animation: toast-in var(--t-slow) var(--ease-spring) both;
+  pointer-events: auto;
+}
+.toast.is-leaving { animation: toast-out var(--t-med) var(--ease-out) both; }
+.toast-icon { color: var(--toast-color, var(--info)); }
+.toast.is-success { --toast-color: var(--success); }
+.toast.is-warn { --toast-color: var(--warn); }
+.toast.is-danger { --toast-color: var(--danger); }
+@keyframes toast-in { from { opacity: 0; transform: translateY(10px) scale(0.96); } to { opacity: 1; transform: none; } }
+@keyframes toast-out { to { opacity: 0; transform: translateY(6px) scale(0.98); } }
+
+/* ---------- Closed screen ---------- */
+.closed-screen {
+  position: fixed; inset: 0; z-index: 40;
+  display: none; place-items: center;
+}
+.is-closed .closed-screen { display: grid; }
+.closed-card {
+  display: flex; flex-direction: column; align-items: center; gap: var(--s-3);
+  width: 340px; padding: var(--s-8) var(--s-6) var(--s-6);
+  text-align: center;
+  border-radius: var(--r-4);
+  background: var(--glass);
+  backdrop-filter: blur(22px) saturate(1.4);
+  -webkit-backdrop-filter: blur(22px) saturate(1.4);
+  box-shadow: var(--shadow-lg), inset 0 0 0 1px var(--border-strong);
+  animation: toast-in var(--t-slow) var(--ease-spring) both;
+}
+.closed-card h1 { margin: var(--s-2) 0 0; font-size: 17px; font-weight: 600; color: var(--text-0); letter-spacing: -0.01em; }
+.closed-card p { margin: 0 0 var(--s-2); color: var(--text-2); line-height: 1.55; }
+.btn-primary {
+  display: inline-flex; align-items: center; gap: var(--s-2);
+  height: 34px; padding: 0 var(--s-5);
+  border-radius: var(--r-2);
+  font-weight: 600; color: #0a0c13;
+  background: var(--accent-gradient);
+  box-shadow: var(--shadow-glow);
+  transition: transform var(--t-fast) var(--ease-spring), filter var(--t-fast);
+}
+.btn-primary:hover { filter: brightness(1.1) saturate(1.1); transform: translateY(-1px); }
+.btn-primary:active { transform: scale(0.97); }
+
+/* ---------- Tooltips (CSS only, delayed) ---------- */
+[data-tip] { position: relative; }
+[data-tip]::after {
+  content: attr(data-tip);
+  position: absolute; top: calc(100% + 6px); left: 50%;
+  transform: translate(-50%, -2px);
+  padding: 5px 9px; border-radius: var(--r-1);
+  font-size: var(--fs-small); color: var(--text-0); white-space: nowrap;
+  background: var(--bg-3);
+  box-shadow: var(--shadow-md), inset 0 0 0 1px var(--border-strong);
+  opacity: 0; pointer-events: none; z-index: 60;
+  transition: opacity var(--t-fast) var(--ease-out), transform var(--t-fast) var(--ease-out);
+}
+[data-tip]:hover::after { opacity: 1; transform: translate(-50%, 0); transition-delay: 400ms; }
+
+/* ---------- Simulated minimize ---------- */
+.is-minimized .window { opacity: 0; transform: translateY(36px) scale(0.92); pointer-events: none; }

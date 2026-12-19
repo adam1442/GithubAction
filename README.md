@@ -1,117 +1,60 @@
-# GlassDock
+# Kekenik Terminal
 
-A lightweight, macOS-inspired **floating application dock for Windows 10**, written in **Rust** with
-the **[GPUI](https://gpui.rs)** GUI framework. Version **0.2.0**. The application and its settings
-are in English.
-
-> **Honest status.** The platform-independent core (configuration, profiles, search, folder
-> listing, launching logic, layout/animation/magnification maths) is compiled and unit-tested
-> (`cargo test`: 222 passing). The Windows-only shell (GPUI views, tray, Win32 calls) **could not
-> be type-checked or run in the environment that produced this release** (Linux sandbox with 2 GB
-> RAM; `rustc` is killed while checking the `windows` crate). **No Windows binary is provided and
-> no Windows runtime test has been performed.** Your first step on a Windows 10 machine is
-> `cargo build --release` and fixing any compile errors in `src/app.rs`, `src/ui/*` and
-> `src/platform/windows/*` - see [HANDOFF.md](HANDOFF.md).
+A fast, colourful, ultra-light terminal for Windows 10+ (Tauri 2 shell, xterm.js renderer) with first-class Persian/Arabic support.
+This repository currently contains the **web front-end** with a simulated shell (the *Mock backend*); the Rust backend is Stage 07.
 
 ## Features
+- Tabs, binary-tree split panes (drag to re-dock, zoom, equalize), profiles (PowerShell, CMD, Git Bash, WSL, custom), session restore.
+- WebGL renderer (≤ 8 live contexts, DOM fallback and automatic context-loss recovery), truecolor, ligatures, Nerd glyphs, 11 themes + theme editor.
+- Persian/Arabic: shaping and RTL overlay, Vazirmatn/Vazir Code, logical-order copy, mixed-direction paragraphs.
+- Semantic highlighter, link detection (Ctrl+Click), find bar, command palette, searchable settings, onboarding.
+- Git: status bar, branch switcher, Source Control dock, history graph, diff viewer (unified / side-by-side).
+- Idle = zero cost: no polling, no perpetual timers or animations; hidden window pauses every optional pass.
+- Resilient: error boundaries, in-pane spawn-failure card, WebGL recovery, flow-controlled output (`flood` is safe), chunked large paste/copy.
+- Accessible: tab/tabpanel/dialog/menu roles, focus traps and restore, visible focus rings, reduced-motion and high-contrast modes, screen-reader toggle, UI text ≥ 4.5:1 in every theme.
 
-| Area | What you get |
-|---|---|
-| Dock | Horizontal or vertical; top / bottom / left / right / floating; drag to move and snap; multi-monitor with disconnect fallback; auto-hide; always-on-top; lock |
-| Applications | Add by drag & drop or file picker (`.exe`, `.lnk`, `.url`, documents, folders); reorder, rename, custom icon, remove; invalid-path detection; run as administrator; open file location |
-| Liquid Glass | Five presets; opacity, simulated frost (blur), reflection, shadow, corner radius, tint; live preview |
-| Magnification | macOS-style icon magnification (both orientations), tooltips |
-| Animation engine | Hover, click, launch, show/hide; speed, easing, intensity; **no frames are rendered while idle** |
-| **Profiles** | Unlimited-ish (12) named profiles, each with its own applications, layout, appearance, animation and performance settings; create (from Development / Gaming / Productivity / Design templates or empty), rename, duplicate, delete, switch (settings window or tray) |
-| **Folder stacks** | Add a folder to the dock; clicking it opens a compact popup (grid or list) with files and sub-folders; open files, navigate into folders, "Open in Explorer"; closes on outside click or Esc; listings are cached and bounded |
-| **Quick Search** | Global shortcut (default `Ctrl+Alt+Space`, 4 presets) opens a search box over dock items, recent applications and Start-menu shortcuts; Up/Down, Enter, Esc |
-| **Recent applications** | Opt-in; limit 1-12; clear history; shown in Quick Search and the tray menu |
-| **Quick actions** | Tray menu: Show/Hide Dock, Lock/Unlock, Quick Search, Profile switch, Recent applications, Settings, Exit; configurable tray double-click |
-| Startup & tray | Start with Windows (per-user `Run` key, no admin), start minimized, tray-only mode, graceful exit |
-| Performance | Performance / Balanced / Quality modes, blur quality, animation quality, minimal background activity |
-| Storage | Installed (`%APPDATA%`) or portable (`portable.flag`); atomic writes with one-generation backup; versioned migration (v1 -> v4) |
+## Shortcuts
+| Action | Keys | Action | Keys |
+|---|---|---|---|
+| Command palette | `Ctrl+Shift+P` | Settings | `Ctrl+,` |
+| New tab / close tab | `Ctrl+Shift+T` / `Ctrl+F4` | Next / previous tab | `Ctrl+Tab` / `Ctrl+Shift+Tab` |
+| Split right / down / auto | `Alt+Shift+Plus` / `Alt+Shift+Minus` / `Alt+Shift+D` | Close / zoom pane | `Ctrl+Shift+W` / `Ctrl+Shift+Z` |
+| Copy / paste | `Ctrl+Shift+C` / `Ctrl+Shift+V` | Clear scrollback | `Ctrl+Shift+K` |
+| Find | `Ctrl+F` / `Ctrl+Shift+F` | Zoom font | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` |
+| Source Control | `Ctrl+Shift+G` | Switch branch | `Ctrl+Alt+B` |
+| Rename tab | `F2` | Maximize | `F11` |
+| All shortcuts | `F1` | RTL paragraph mode | `Ctrl+Alt+R` |
 
-## Requirements
+## Try it (web preview, simulated shell)
+`help`, `neofetch`, `colors`, `persian`, `tui`, `git status`, `flood` (200k lines), `cat bigfile.log`, `cat /dev/urandom` (Ctrl+C stops).
+Debug tools: append `?debug=1` → a small **dbg** pill (bottom-left) offers *Idle check*, *Stats*, *Flood probe*, *Leak test*; the same API lives on `window.__kekenikDebug`.
 
-* Windows 10 version 1809 or newer, x86_64, a Direct3D 11 capable GPU/driver.
-* To build: Rust stable (see `rust-toolchain.toml`), the MSVC build tools and the Windows 10/11 SDK
-  (`rc.exe` is needed for the embedded manifest). No administrator rights are needed to *run*.
+## Develop
+```
+npm ci
+npm run dev            # dev server
+npm run typecheck
+npm run build          # single-file web preview → dist/index.html
+npm run build:split    # multi-chunk build (what Tauri bundles) + node scripts/bundle-report.mjs
+```
+Tests: `npx tsx scripts/selfcheck.ts check03.ts check05.ts check06.ts contrast.ts`; jsdom smokes need `npm i --no-save jsdom` (see HANDOFF.md).
 
-## Build
+## Architecture
+`src/app` wiring, store, commands, settings, perf/debug · `src/layout` pane tree + tab views · `src/terminal` xterm wrapper, output pump, RTL overlay, highlighter, shell integration ·
+`src/backend` contract (`types.ts`), Mock backend, Tauri stub · `src/git` service · `src/ui` Preact chrome (lazy panels) · `src/styles` tokens + CSS.
+Details: `docs/ARCHITECTURE.md`, `docs/BACKEND_CONTRACT.md`, `docs/DESIGN_SYSTEM.md`, `docs/PERF_BUDGET.md`, `docs/PERF_REPORT.md`, `docs/PERSIAN.md`.
 
-```powershell
-cargo fmt --check
-cargo test                      # core tests (also run on Linux/macOS)
-cargo build --release           # -> target\release\glassdock.exe
+
+## Stage 07 — Windows portable desktop build
+Prerequisites: Node 20+, stable Rust (the pinned Tauri 2.13.1 requires Rust 1.92+), and Microsoft Edge WebView2 Runtime.
+
+```sh
+npm ci
+npm run tauri:dev
+npm run tauri:build -- --no-bundle --target x86_64-pc-windows-msvc
 ```
 
-Without the Windows SDK: `cargo build --release --no-default-features` (skips the manifest; DPI
-awareness then depends on GPUI defaults). Packaging: [docs/RELEASING.md](docs/RELEASING.md).
-
-### Build a portable Windows ZIP with GitHub Actions
-
-Push this project to a GitHub repository, then open **Actions → Build portable Windows x64 → Run
-workflow**. The manual workflow builds only the optimized `x86_64-pc-windows-msvc` executable and
-packages it; it does **not** rerun tests, formatting, or clippy. Download the ZIP and SHA-256 file
-from the completed workflow's **Artifacts** section (artifact retention: 30 days). The ZIP contains
-`glassdock.exe`, `portable.flag`, `README.md`, `LICENSE`, and `RELEASE_NOTES.md`.
-
-The workflow compiles the Windows-only code for the first time in a Windows environment. A
-successful workflow build is not a substitute for the Windows runtime checklist in `HANDOFF.md`.
-
-## Portable and installed mode
-
-* **Portable**: create an empty file `portable.flag` next to `glassdock.exe`. All data lives in
-  `GlassDockData\` beside the exe. If that folder is not writable (for example `C:\Program Files`)
-  GlassDock falls back to installed mode and tells you why in a tray notification.
-* **Installed**: no marker; settings in `%APPDATA%\GlassDock\settings.json`, logs and the icon
-  cache in `%LOCALAPPDATA%\GlassDock\`. The optional Inno Setup script in `installer/` installs per
-  user (no admin) and runs `glassdock.exe --remove-startup` on uninstall.
-
-## Configuration storage
-
-| File | Purpose |
-|---|---|
-| `settings.json` | Everything, schema v4. Written atomically (temp file, `fsync`, rename). |
-| `settings.json.bak` | The previous good save; used automatically if `settings.json` is ever corrupt. |
-| `settings.json.corrupt-<time>` | A damaged file moved aside (never deleted). |
-| `appearance.json` | Mirror of the appearance section (settings.json is authoritative). |
-| `logs/`, `icons/` cache | Rotating log; pruned icon cache. |
-
-An annotated example is in `config-examples/settings.example.json`.
-
-## Keyboard shortcuts
-
-| Shortcut | Action |
-|---|---|
-| `Ctrl+Alt+Space` (configurable) | Open / close Quick Search (global) |
-| Up / Down / Tab | Move through search results |
-| Enter | Launch the selected result |
-| Esc | Close Quick Search or a folder popup |
-| Backspace (folder popup) | Go up one folder |
-| Enter / Esc (rename fields) | Save / cancel |
-
-Command line: `--settings`, `--remove-startup`, `--help`, `--version`.
-
-## Known limitations
-
-* No Windows build or runtime verification yet (see the status box above).
-* "Blur" is simulated frost layers; GPUI exposes no live backdrop blur (see `docs/rendering.md`).
-* Folder popups show coloured file-type tiles, not per-file shell icons (keeps big folders cheap).
-* Quick Search covers dock items, recents and Start-menu `.lnk`/`.url` files (scanned once on the
-  first use, bounded to 1500 entries); it is not a file-system indexer and does not list UWP apps.
-* The search shortcut is chosen from four presets; there is no free-form key recorder.
-* The folder popup reads a folder on the UI thread (bounded to 5000 entries); a very slow network
-  share can make the first click feel slow.
-* The settings window is a single scrolling page (sections: General, Dock, Behavior, Appearance,
-  Icons, Animations, Performance, Launcher, Profiles, Applications, About), dark only.
-* English only.
-
-## Documentation
-
-[HANDOFF.md](HANDOFF.md) (architecture and verification), [CHANGELOG.md](CHANGELOG.md),
-[RELEASE_NOTES.md](RELEASE_NOTES.md), [docs/PERFORMANCE.md](docs/PERFORMANCE.md),
-[docs/RELEASING.md](docs/RELEASING.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
-[docs/rendering.md](docs/rendering.md).
-
-License: MIT.
+The CI workflow builds `Kekenik Terminal.exe` and assembles a portable ZIP with Explorer scripts and `README-PORTABLE.txt`.
+Runtime data lives in `KekenikData` beside the exe (LOCALAPPDATA fallback if unwritable); WebView2 cache is separated into
+`KekenikData/WebView2`. See `docs/RELEASE.md` for artifacts, SHA256 verification and CI failure reporting. The executable
+is unsigned, so SmartScreen may report an unknown publisher.

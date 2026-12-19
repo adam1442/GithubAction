@@ -1,0 +1,35 @@
+[package]
+name = "kekenik-terminal"
+version = "0.7.0"
+edition = "2021"
+description = "Portable native terminal for Windows 10 x64"
+authors = ["Kekenik"]
+build = "build.rs"
+
+[workspace]
+members = ["crates/kekenik-core"]
+
+[dependencies]
+tauri = { version = "=2.13.1", features = [] }
+tauri-plugin-clipboard-manager = "=2.5.0"
+tauri-plugin-single-instance = "=2.5.5"
+tauri-plugin-opener = "=2.7.3"
+kekenik-core = { path = "crates/kekenik-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+
+[build-dependencies]
+tauri-build = { version = "=2.8.1", features = [] }
+
+[features]
+webview2-low-memory = []
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
